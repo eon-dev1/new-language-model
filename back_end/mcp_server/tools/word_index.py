@@ -45,10 +45,12 @@ async def get_word_index(
     word_index_col = db.get_collection(Collection.WORD_INDEX)
     word_lower = word.lower()
 
-    doc = await word_index_col.find_one({
-        "language_code": language_code.lower(),
-        "word": word_lower,
-    })
+    doc = await word_index_col.find_one(
+        {
+            "language_code": language_code.lower(),
+            "word": word_lower,
+        }
+    )
 
     if doc is None:
         return {
@@ -115,19 +117,24 @@ async def get_words_not_in_dictionary(
         "total_count": {"$gte": min_frequency},
     }
 
-    cursor = word_index_col.find(
-        query,
-        {"word": 1, "total_count": 1, "book_count": 1, "first_seen": 1},
-    ).sort("total_count", -1).limit(limit)
+    cursor = (
+        word_index_col.find(
+            query,
+            {"word": 1, "total_count": 1, "book_count": 1, "first_seen": 1},
+        )
+        .sort("total_count", -1)
+        .limit(limit)
+    )
 
-    words = []
-    async for doc in cursor:
-        words.append({
+    words = [
+        {
             "word": doc["word"],
             "total_count": doc["total_count"],
             "book_count": doc["book_count"],
             "first_seen": doc.get("first_seen"),
-        })
+        }
+        async for doc in cursor
+    ]
 
     return {
         "language_code": language_code.lower(),
@@ -160,20 +167,25 @@ async def get_word_frequency_list(
 
     word_index_col = db.get_collection(Collection.WORD_INDEX)
 
-    cursor = word_index_col.find(
-        {"language_code": language_code.lower()},
-        {"word": 1, "total_count": 1, "book_count": 1, "chapter_count": 1, "in_dictionary": 1},
-    ).sort("total_count", -1).limit(top_n)
+    cursor = (
+        word_index_col.find(
+            {"language_code": language_code.lower()},
+            {"word": 1, "total_count": 1, "book_count": 1, "chapter_count": 1, "in_dictionary": 1},
+        )
+        .sort("total_count", -1)
+        .limit(top_n)
+    )
 
-    words = []
-    async for doc in cursor:
-        words.append({
+    words = [
+        {
             "word": doc["word"],
             "total_count": doc["total_count"],
             "book_count": doc["book_count"],
             "chapter_count": doc["chapter_count"],
             "in_dictionary": doc["in_dictionary"],
-        })
+        }
+        async for doc in cursor
+    ]
 
     return {
         "language_code": language_code.lower(),

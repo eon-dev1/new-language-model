@@ -10,7 +10,7 @@ Usage as CLI:
 
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from constants import Collection
@@ -113,33 +113,37 @@ async def build_word_index(
                 suffix = "..." if end_idx < len(tokens) else ""
                 snippet = f"{prefix}{' '.join(snippet_words)}{suffix}"
 
-                wd["occurrences"].append({
-                    "book_code": book_code,
-                    "chapter": chapter,
-                    "verse": verse,
-                    "position": position,
-                    "context_snippet": snippet,
-                })
+                wd["occurrences"].append(
+                    {
+                        "book_code": book_code,
+                        "chapter": chapter,
+                        "verse": verse,
+                        "position": position,
+                        "context_snippet": snippet,
+                    }
+                )
 
     # 5. Cross-reference dictionary for in_dictionary flag
     dictionary_words = await _get_dictionary_words(db, language_code)
 
     # 6. Bulk insert
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     docs_to_insert = []
 
     for word, wd in word_data.items():
-        docs_to_insert.append({
-            "language_code": language_code,
-            "word": word,
-            "total_count": wd["total_count"],
-            "book_count": len(wd["books"]),
-            "chapter_count": len(wd["chapters"]),
-            "occurrences": wd["occurrences"],
-            "first_seen": wd["first_seen"],
-            "in_dictionary": word in dictionary_words,
-            "last_rebuilt": now,
-        })
+        docs_to_insert.append(
+            {
+                "language_code": language_code,
+                "word": word,
+                "total_count": wd["total_count"],
+                "book_count": len(wd["books"]),
+                "chapter_count": len(wd["chapters"]),
+                "occurrences": wd["occurrences"],
+                "first_seen": wd["first_seen"],
+                "in_dictionary": word in dictionary_words,
+                "last_rebuilt": now,
+            }
+        )
 
     if docs_to_insert:
         await word_index_col.insert_many(docs_to_insert)
@@ -147,8 +151,7 @@ async def build_word_index(
     duration_ms = int((time.monotonic() - start) * 1000)
 
     logger.info(
-        f"word_index: {language_code} — "
-        f"{len(docs_to_insert)} words from {verses_processed} verses"
+        f"word_index: {language_code} — {len(docs_to_insert)} words from {verses_processed} verses"
     )
 
     return {
@@ -191,19 +194,18 @@ async def sync_dictionary_flags(
             )
             modified += result.modified_count
         return modified
-    else:
-        # Bulk: set all to False, then set matches to True
-        await word_index_col.update_many(
-            {"language_code": language_code},
-            {"$set": {"in_dictionary": False}},
+    # Bulk: set all to False, then set matches to True
+    await word_index_col.update_many(
+        {"language_code": language_code},
+        {"$set": {"in_dictionary": False}},
+    )
+    if dictionary_words:
+        result = await word_index_col.update_many(
+            {"language_code": language_code, "word": {"$in": list(dictionary_words)}},
+            {"$set": {"in_dictionary": True}},
         )
-        if dictionary_words:
-            result = await word_index_col.update_many(
-                {"language_code": language_code, "word": {"$in": list(dictionary_words)}},
-                {"$set": {"in_dictionary": True}},
-            )
-            return result.modified_count
-        return 0
+        return result.modified_count
+    return 0
 
 
 async def _get_dictionary_words(db, language_code: str) -> set[str]:
@@ -246,8 +248,10 @@ if __name__ == "__main__":
         await db.connect()
         try:
             result = await build_word_index(db, args.language)
-            print(f"Done: {result['words_indexed']} words from "
-                  f"{result['verses_processed']} verses in {result['duration_ms']}ms")
+            print(
+                f"Done: {result['words_indexed']} words from "
+                f"{result['verses_processed']} verses in {result['duration_ms']}ms"
+            )
         finally:
             db.close()
 

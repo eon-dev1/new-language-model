@@ -173,9 +173,7 @@ class TestUpdateGrammarCategory:
             "notes": ["New note about consonants"],
         }
 
-        result = await update_grammar_category(
-            mock_mcp_db, "heb", "phonology", content
-        )
+        result = await update_grammar_category(mock_mcp_db, "heb", "phonology", content)
 
         assert result["success"] is True
         assert "updated_at" in result
@@ -188,9 +186,7 @@ class TestUpdateGrammarCategory:
         # Just update notes, leave everything else
         content = {"notes": ["Just adding a note"]}
 
-        result = await update_grammar_category(
-            mock_mcp_db, "heb", "morphology", content
-        )
+        result = await update_grammar_category(mock_mcp_db, "heb", "morphology", content)
 
         assert result["success"] is True
 
@@ -237,6 +233,7 @@ class TestUpdateGrammarCategory:
     async def test_update_rejects_wrong_type_description(self, mock_mcp_db):
         """description must be a string, not a number."""
         from mcp_server.tools.grammar import update_grammar_category
+
         content = {"description": 99999}
         result = await update_grammar_category(mock_mcp_db, "heb", "phonology", content)
         assert "error" in result
@@ -245,6 +242,7 @@ class TestUpdateGrammarCategory:
     async def test_update_rejects_extra_fields(self, mock_mcp_db):
         """Unknown fields are rejected (extra='forbid')."""
         from mcp_server.tools.grammar import update_grammar_category
+
         content = {"description": "ok", "malicious_field": "injected"}
         result = await update_grammar_category(mock_mcp_db, "heb", "phonology", content)
         assert "error" in result
@@ -253,6 +251,7 @@ class TestUpdateGrammarCategory:
     async def test_update_still_accepts_valid_content(self, mock_mcp_db):
         """Regression: normal grammar updates still accepted after validation."""
         from mcp_server.tools.grammar import update_grammar_category
+
         content = {"description": "Updated phonology", "notes": ["vowel harmony observed"]}
         result = await update_grammar_category(mock_mcp_db, "heb", "phonology", content)
         assert result.get("success") is True

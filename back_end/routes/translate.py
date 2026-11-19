@@ -24,17 +24,16 @@ import hmac
 import json
 import logging
 import os
-from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from db_connector.connection import get_mongodb_connector
-from shared.llm_tool_loop import run_tool_loop, get_context_window
-from shared.system_prompt import SYSTEM_PROMPT, load_skill, compose_prompt
+from shared.llm_tool_loop import get_context_window, run_tool_loop
+from shared.system_prompt import SYSTEM_PROMPT, compose_prompt, load_skill
 from shared.tool_registry import get_tools
-from utils.llm_provider import get_provider, ProviderConfigError
+from utils.llm_provider import ProviderConfigError, get_provider
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -80,7 +79,7 @@ TRANSLATION_TOOL_NAMES = {
     "get_phrase_context",
     "search_language_notes",
     "search_correction_log",
-    "propose_verse_translation",   # Terminal write tool
+    "propose_verse_translation",  # Terminal write tool
 }
 
 
@@ -92,26 +91,30 @@ def get_translation_tools() -> list[dict]:
 
 # ── User message builders (extracted for testability) ─────────────────────────
 
+
 def _build_single_verse_user_message(
-    book_name: str, chapter: int, verse: int,
-    language_name: str, language_code: str, english_text: str,
+    book_name: str,
+    chapter: int,
+    verse: int,
+    language_name: str,
+    language_code: str,
+    english_text: str,
 ) -> str:
     return (
         f"Please translate {book_name} {chapter}:{verse} "
         f"into {language_name} (language code: {language_code}).\n\n"
-        f"English: \"{english_text}\""
+        f'English: "{english_text}"'
     )
 
 
 def _build_batch_user_message(
-    book_name: str, chapter: int,
-    language_name: str, language_code: str,
+    book_name: str,
+    chapter: int,
+    language_name: str,
+    language_code: str,
     verses: list,
 ) -> str:
-    verse_list = "\n".join(
-        f"  Verse {v.verse_number}: \"{v.english_text}\""
-        for v in verses
-    )
+    verse_list = "\n".join(f'  Verse {v.verse_number}: "{v.english_text}"' for v in verses)
     return (
         f"Please translate the following {len(verses)} verse(s) from "
         f"{book_name} chapter {chapter} into {language_name} "
@@ -123,10 +126,11 @@ def _build_batch_user_message(
 
 # ── Pydantic models ──────────────────────────────────────────────────────────
 
+
 class TranslateVerseRequest(BaseModel):
     english_text: str
-    language_name: str   # e.g. "Bughotu" — from BibleReader props
-    book_name: str       # e.g. "John" — from selectedBook.book_name
+    language_name: str  # e.g. "Bughotu" — from BibleReader props
+    book_name: str  # e.g. "John" — from selectedBook.book_name
 
 
 class BatchVerseItem(BaseModel):
@@ -135,22 +139,23 @@ class BatchVerseItem(BaseModel):
 
 
 class TranslateBatchRequest(BaseModel):
-    verses: list[BatchVerseItem] = Field(..., max_length=500)   # All verses selected for translation
-    language_name: str             # e.g. "Bughotu"
-    book_name: str                 # e.g. "John"
+    verses: list[BatchVerseItem] = Field(..., max_length=500)  # All verses selected for translation
+    language_name: str  # e.g. "Bughotu"
+    book_name: str  # e.g. "John"
 
 
 class BatchResumeRequest(BaseModel):
-    messages: list[dict]           # Full conversation snapshot (from tool_approval.messages_snapshot)
-    system_prompt: str             # Echoed back from batch_system_prompt SSE event
-    system_prompt_sig: str         # HMAC signature of system_prompt — prevents client-side tampering
-    call_id: str                   # The tool_use_id of the just-reviewed proposal
-    verse_number: int              # Which verse was just reviewed
-    decision: str                  # "approve" or "reject" ONLY
-    feedback: Optional[str] = None  # Translator comment or corrected text (for "reject" path)
+    messages: list[dict]  # Full conversation snapshot (from tool_approval.messages_snapshot)
+    system_prompt: str  # Echoed back from batch_system_prompt SSE event
+    system_prompt_sig: str  # HMAC signature of system_prompt — prevents client-side tampering
+    call_id: str  # The tool_use_id of the just-reviewed proposal
+    verse_number: int  # Which verse was just reviewed
+    decision: str  # "approve" or "reject" ONLY
+    feedback: str | None = None  # Translator comment or corrected text (for "reject" path)
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
+
 
 @router.post("/verses/{language}/{book_code}/{chapter}/{verse}/translate-stream")
 async def translate_verse_stream(
@@ -164,29 +169,39 @@ async def translate_verse_stream(
 
     async def generate():
         try:
-            language_code = language.lower().replace(' ', '_').replace('-', '_')
+            language_code = language.lower().replace(" ", "_").replace("-", "_")
             db = await get_mongodb_connector()
 
             system = SYSTEM_PROMPT
 
-            messages = [{
-                "role": "user",
-                "content": _build_single_verse_user_message(
-                    request.book_name, chapter, verse,
-                    request.language_name, language_code, request.english_text,
-                ),
-            }]
+            messages = [
+                {
+                    "role": "user",
+                    "content": _build_single_verse_user_message(
+                        request.book_name,
+                        chapter,
+                        verse,
+                        request.language_name,
+                        language_code,
+                        request.english_text,
+                    ),
+                }
+            ]
 
             provider = get_provider()
             tools = get_translation_tools()
             context_window = get_context_window()
 
             async for line in run_tool_loop(
-                provider, messages, system, tools, db,
-                conversation_id=None,          # No chat persistence
+                provider,
+                messages,
+                system,
+                tools,
+                db,
+                conversation_id=None,  # No chat persistence
                 context_window=context_window,
-                thinking_enabled=False,        # Explicit: no thinking for translation
-                pace_seconds=2.0,              # Rate limit mitigation (30K TPM tier)
+                thinking_enabled=False,  # Explicit: no thinking for translation
+                pace_seconds=2.0,  # Rate limit mitigation (30K TPM tier)
             ):
                 yield line
 
@@ -209,17 +224,16 @@ async def translate_verse_stream(
     )
 
 
-
 async def _messages_snapshot_gen(tool_loop_gen, messages: list):
     async for line in tool_loop_gen:
-        if line.startswith('data: '):
+        if line.startswith("data: "):
             try:
-                event = json.loads(line[6:].rstrip('\n'))
-                if event.get('type') == 'tool_approval':
-                    event['messages_snapshot'] = messages
+                event = json.loads(line[6:].rstrip("\n"))
+                if event.get("type") == "tool_approval":
+                    event["messages_snapshot"] = messages
                     yield f"data: {json.dumps(event)}\n\n"
                     continue
-            except (json.JSONDecodeError, KeyError):
+            except json.JSONDecodeError, KeyError:
                 pass
         yield line
 
@@ -235,7 +249,7 @@ async def translate_batch_stream(
 
     async def generate():
         try:
-            language_code = language.lower().replace(' ', '_').replace('-', '_')
+            language_code = language.lower().replace(" ", "_").replace("-", "_")
             db = await get_mongodb_connector()
 
             system = _BATCH_SYSTEM
@@ -243,14 +257,18 @@ async def translate_batch_stream(
             # Emit static system prompt + pre-signed HMAC — frontend echoes both back on every resume call
             yield f"data: {json.dumps({'type': 'batch_system_prompt', 'system': system, 'system_prompt_sig': _BATCH_SYSTEM_SIG})}\n\n"
 
-            messages = [{
-                "role": "user",
-                "content": _build_batch_user_message(
-                    request.book_name, chapter,
-                    request.language_name, language_code,
-                    request.verses,
-                ),
-            }]
+            messages = [
+                {
+                    "role": "user",
+                    "content": _build_batch_user_message(
+                        request.book_name,
+                        chapter,
+                        request.language_name,
+                        language_code,
+                        request.verses,
+                    ),
+                }
+            ]
 
             provider = get_provider()
             tools = get_translation_tools()
@@ -258,11 +276,15 @@ async def translate_batch_stream(
 
             async for line in _messages_snapshot_gen(
                 run_tool_loop(
-                    provider, messages, system, tools, db,
+                    provider,
+                    messages,
+                    system,
+                    tools,
+                    db,
                     conversation_id=None,
                     context_window=context_window,
                     thinking_enabled=False,
-                    pace_seconds=2.0,              # Rate limit mitigation (30K TPM tier)
+                    pace_seconds=2.0,  # Rate limit mitigation (30K TPM tier)
                 ),
                 messages,
             ):
@@ -308,23 +330,27 @@ async def translate_batch_resume(
             if messages and messages[-1].get("role") == "user":
                 for item in messages[-1].get("content", []):
                     if isinstance(item, dict) and item.get("tool_use_id") == request.call_id:
-                        item["content"] = json.dumps({
-                            "status": request.decision,
-                            "verse_number": request.verse_number,
-                        })
+                        item["content"] = json.dumps(
+                            {
+                                "status": request.decision,
+                                "verse_number": request.verse_number,
+                            }
+                        )
                         break
 
             # Inject translator feedback as explicit context before LLM continues.
             # Only on "reject" — "approve" means accepted as-is, no correction needed.
             if request.feedback and request.decision == "reject":
-                messages.append({
-                    "role": "user",
-                    "content": (
-                        f"Translator feedback on verse {request.verse_number}: "
-                        f"{request.feedback}. "
-                        f"Apply this insight when translating the remaining verses."
-                    ),
-                })
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Translator feedback on verse {request.verse_number}: "
+                            f"{request.feedback}. "
+                            f"Apply this insight when translating the remaining verses."
+                        ),
+                    }
+                )
 
             provider = get_provider()
             tools = get_translation_tools()
@@ -332,11 +358,15 @@ async def translate_batch_resume(
 
             async for line in _messages_snapshot_gen(
                 run_tool_loop(
-                    provider, messages, system=request.system_prompt, tools=tools, db=db,
+                    provider,
+                    messages,
+                    system=request.system_prompt,
+                    tools=tools,
+                    db=db,
                     conversation_id=None,
                     context_window=context_window,
                     thinking_enabled=False,
-                    pace_seconds=2.0,              # Rate limit mitigation (30K TPM tier)
+                    pace_seconds=2.0,  # Rate limit mitigation (30K TPM tier)
                 ),
                 messages,
             ):

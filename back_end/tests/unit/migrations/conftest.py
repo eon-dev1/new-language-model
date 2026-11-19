@@ -1,12 +1,14 @@
 """Pytest fixtures for migration script tests — requires a live MongoDB."""
 
+import contextlib
+from collections.abc import AsyncGenerator
+
 import pytest
 import pytest_asyncio
-from typing import AsyncGenerator
 
-from db_connector.settings import MongoDBSettings
-from db_connector.connection import MongoDBConnector
 from db_connector import connection as conn_mod
+from db_connector.connection import MongoDBConnector
+from db_connector.settings import MongoDBSettings
 
 
 @pytest.fixture(scope="module")
@@ -15,7 +17,7 @@ def mongodb_settings():
 
 
 @pytest_asyncio.fixture
-async def connected_db(mongodb_settings) -> AsyncGenerator[MongoDBConnector, None]:
+async def connected_db(mongodb_settings) -> AsyncGenerator[MongoDBConnector]:
     """
     Provide a fresh, connected MongoDBConnector with automatic cleanup.
 
@@ -31,8 +33,6 @@ async def connected_db(mongodb_settings) -> AsyncGenerator[MongoDBConnector, Non
     await connector.disconnect()
     # If the migration created a global, close it too so the next test starts clean.
     if conn_mod._global_connector is not None:
-        try:
+        with contextlib.suppress(Exception):
             await conn_mod._global_connector.disconnect()
-        except Exception:
-            pass
         conn_mod._global_connector = None

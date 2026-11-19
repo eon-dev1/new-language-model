@@ -9,12 +9,14 @@ The file must contain:
     DATABASE_NAME="<name>"              (optional; defaults to "nlm_translator")
 """
 
-from pathlib import Path
-from pydantic import Field, field_validator, ConfigDict
-from pydantic_settings import BaseSettings
 import logging
+from pathlib import Path
+
+from pydantic import ConfigDict, Field, field_validator
+from pydantic_settings import BaseSettings
 
 logger = logging.getLogger(__name__)
+
 
 class MongoDBSettings(BaseSettings):
     """MongoDB Atlas connection settings"""
@@ -32,7 +34,7 @@ class MongoDBSettings(BaseSettings):
     server_selection_timeout_ms: int = Field(default=5000, description="Server selection timeout")
     connect_timeout_ms: int = Field(default=10000, description="Connection timeout")
     socket_timeout_ms: int = Field(default=30000, description="Socket timeout")
-    
+
     # Health check settings
     health_check_interval: int = Field(default=30, description="Health check interval in seconds")
     max_reconnect_attempts: int = Field(default=5, description="Maximum reconnection attempts")
@@ -54,9 +56,9 @@ class MongoDBSettings(BaseSettings):
         if not v or len(v.strip()) == 0:
             raise ValueError("Database name cannot be empty")
         return v.strip()
-    
+
     @classmethod
-    def create_from_credentials(cls) -> "MongoDBSettings":
+    def create_from_credentials(cls) -> MongoDBSettings:
         """Load MongoDB settings from ~/.nlm/mongodb_credentials.env.
 
         The file must contain MONGODB_CONNECTION_STRING. DATABASE_NAME is
@@ -66,7 +68,7 @@ class MongoDBSettings(BaseSettings):
         if not creds_file.is_file():
             raise FileNotFoundError(
                 f"MongoDB credentials file not found: {creds_file}\n"
-                f"Create it with MONGODB_CONNECTION_STRING=\"<uri>\"."
+                f'Create it with MONGODB_CONNECTION_STRING="<uri>".'
             )
 
         def _unquote(s: str) -> str:
@@ -76,24 +78,22 @@ class MongoDBSettings(BaseSettings):
             return s
 
         values: dict[str, str] = {}
-        for line in creds_file.read_text(encoding='utf-8-sig').splitlines():
-            line = line.strip()
+        for raw_line in creds_file.read_text(encoding="utf-8-sig").splitlines():
+            line = raw_line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
             key, _, raw = line.partition("=")
             values[key.strip()] = _unquote(raw.strip())
 
         if "MONGODB_CONNECTION_STRING" not in values:
-            raise ValueError(
-                f"MONGODB_CONNECTION_STRING missing from {creds_file}"
-            )
+            raise ValueError(f"MONGODB_CONNECTION_STRING missing from {creds_file}")
 
         kwargs = {"mongodb_connection_string": values["MONGODB_CONNECTION_STRING"]}
         if "DATABASE_NAME" in values:
             kwargs["database_name"] = values["DATABASE_NAME"]
 
         return cls(**kwargs)
-    
+
     def get_connection_options(self) -> dict:
         """Get Motor client connection options"""
         return {
@@ -106,12 +106,12 @@ class MongoDBSettings(BaseSettings):
             "retryWrites": True,
             "retryReads": True,
         }
-    
+
     @property
     def mongodb_uri(self) -> str:
         """Alias for backward compatibility"""
         return self.mongodb_connection_string
-    
+
     def __str__(self) -> str:
         """String representation hiding sensitive information"""
         return f"MongoDBSettings(database={self.database_name}, pool_size={self.min_pool_size}-{self.max_pool_size})"

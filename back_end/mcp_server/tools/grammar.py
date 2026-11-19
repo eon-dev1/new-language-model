@@ -11,8 +11,8 @@ One doc per language with 5 categories:
 phonology, morphology, syntax, semantics, discourse
 """
 
-from datetime import datetime, timezone
-from typing import Any, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -26,17 +26,17 @@ from mcp_server.tools.base import (
 
 class GrammarUpdateInput(BaseModel):
     """LLM-facing validation model for grammar category updates."""
+
     model_config = ConfigDict(extra="forbid")
 
-    description: Optional[str] = Field(None, max_length=10000)
-    notes: Optional[list[str]] = Field(None, max_length=50)
-    examples: Optional[list[str]] = Field(None, max_length=50)
-    subcategories: Optional[list[dict]] = Field(None, max_length=30)
+    description: str | None = Field(None, max_length=10000)
+    notes: list[str] | None = Field(None, max_length=50)
+    examples: list[str] | None = Field(None, max_length=50)
+    subcategories: list[dict] | None = Field(None, max_length=30)
+
 
 # Valid grammar category names
-VALID_CATEGORIES = frozenset(
-    ["phonology", "morphology", "syntax", "semantics", "discourse"]
-)
+VALID_CATEGORIES = frozenset(["phonology", "morphology", "syntax", "semantics", "discourse"])
 
 # Valid fields within a category
 VALID_CATEGORY_FIELDS = frozenset(
@@ -68,9 +68,7 @@ def _has_content(category_data: dict) -> bool:
         return True
     if category_data.get("notes"):
         return True
-    if category_data.get("examples"):
-        return True
-    return False
+    return bool(category_data.get("examples"))
 
 
 async def _get_grammar_doc(db, language_code: str) -> dict | None:
@@ -227,7 +225,7 @@ async def update_grammar_category(
         )
 
     grammar_systems = db.get_collection("grammar_systems")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     # Get existing document
     doc = await _get_grammar_doc(db, language_code)
@@ -246,9 +244,7 @@ async def update_grammar_category(
         for cat_name in VALID_CATEGORIES:
             if cat_name == category:
                 # Filter content to valid fields only
-                filtered = {
-                    k: v for k, v in content.items() if k in VALID_CATEGORY_FIELDS
-                }
+                filtered = {k: v for k, v in content.items() if k in VALID_CATEGORY_FIELDS}
                 categories[cat_name] = {**empty_category, **filtered, "updated_at": now}
             else:
                 categories[cat_name] = {**empty_category}

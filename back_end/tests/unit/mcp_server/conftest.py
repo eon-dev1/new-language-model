@@ -5,10 +5,11 @@ Provides mock MongoDB connector with test data matching schema_definition.py.
 """
 
 import re
-import pytest
+from datetime import datetime
 from functools import cmp_to_key
 from unittest.mock import AsyncMock, MagicMock
-from datetime import datetime
+
+import pytest
 
 
 def _match_value(doc_value, query_value):
@@ -49,9 +50,8 @@ def _match_value(doc_value, query_value):
                 # Unknown operator - skip for forward compatibility
                 pass
         return True
-    else:
-        # Simple equality
-        return doc_value == query_value
+    # Simple equality
+    return doc_value == query_value
 
 
 def _matches_query(doc, query):
@@ -196,13 +196,15 @@ _BUGHOTU_GENESIS_VERSES_AI = {
     7: "Na God ke au'uta na tohu ma ke tufa'i na beti i raro na tohu.",
 }
 
-_BUGHOTU_GENESIS_VERSE_5_HUMAN = "Na God ke goroa na rarangai 'Dani,' ma na vunagi ke goroa 'Bongi.' (Human verified)"
+_BUGHOTU_GENESIS_VERSE_5_HUMAN = (
+    "Na God ke goroa na rarangai 'Dani,' ma na vunagi ke goroa 'Bongi.' (Human verified)"
+)
 
 TEST_BIBLE_TEXTS = [
     # English Genesis 1:1-10 (10 verses for batch testing)
     *[
         {
-            "_id": f"verse_eng_gen_1_{i+1}",
+            "_id": f"verse_eng_gen_1_{i + 1}",
             "language_code": "english",
             "book_code": "genesis",
             "chapter": 1,
@@ -216,7 +218,7 @@ TEST_BIBLE_TEXTS = [
     # Hebrew Genesis 1:1-5 (5 verses for batch testing)
     *[
         {
-            "_id": f"verse_heb_gen_1_{i+1}",
+            "_id": f"verse_heb_gen_1_{i + 1}",
             "language_code": "heb",
             "book_code": "genesis",
             "chapter": 1,
@@ -460,8 +462,8 @@ class AsyncIterator:
     async def __anext__(self):
         try:
             return next(self.items)
-        except StopIteration:
-            raise StopAsyncIteration
+        except StopIteration as e:
+            raise StopAsyncIteration from e
 
 
 @pytest.fixture
@@ -504,11 +506,8 @@ def mock_mcp_db():
 
         # find: return cursor-like object that respects skip/limit/sort
         def mock_find(query=None):
-            results = []
             query = query or {}
-            for doc in data:
-                if _matches_query(doc, query):
-                    results.append(doc)
+            results = [doc for doc in data if _matches_query(doc, query)]
 
             # Create cursor with state tracking
             class MockCursor:
@@ -526,28 +525,28 @@ def mock_mcp_db():
                     - sort([("field1", 1), ("field2", -1)])
                     """
                     if isinstance(key_or_list, str):
-                        sort_spec = [(key_or_list, direction if direction else 1)]
+                        sort_spec = [(key_or_list, direction or 1)]
                     elif isinstance(key_or_list, list):
                         sort_spec = key_or_list
                     else:
                         sort_spec = list(key_or_list.items())
 
                     def compare(a, b):
-                        for field, dir in sort_spec:
+                        for field, sort_dir in sort_spec:
                             a_val = a.get(field)
                             b_val = b.get(field)
                             # Handle None values (sort to end)
                             if a_val is None and b_val is None:
                                 continue
                             if a_val is None:
-                                return dir
+                                return sort_dir
                             if b_val is None:
-                                return -dir
+                                return -sort_dir
                             # Compare values
                             if a_val < b_val:
-                                return -dir
+                                return -sort_dir
                             if a_val > b_val:
-                                return dir
+                                return sort_dir
                         return 0
 
                     self._docs = sorted(self._docs, key=cmp_to_key(compare))
@@ -562,13 +561,13 @@ def mock_mcp_db():
                     return self
 
                 async def to_list(self, length=None):
-                    docs = self._docs[self._skip:]
+                    docs = self._docs[self._skip :]
                     if self._limit is not None:
                         docs = docs[: self._limit]
                     return docs
 
                 def __aiter__(self):
-                    docs = self._docs[self._skip:]
+                    docs = self._docs[self._skip :]
                     if self._limit is not None:
                         docs = docs[: self._limit]
                     return AsyncIterator(docs)

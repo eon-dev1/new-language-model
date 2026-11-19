@@ -9,12 +9,13 @@ Failure points targeted:
 """
 
 import pytest
-from shared.tool_registry import get_tools, call_tool, is_write_tool, get_tool_names
 
+from shared.tool_registry import call_tool, get_tool_names, get_tools, is_write_tool
 
 # ---------------------------------------------------------------------------
 # get_tools filtering
 # ---------------------------------------------------------------------------
+
 
 class TestGetTools:
     def test_readonly_excludes_write_tools(self):
@@ -60,6 +61,7 @@ class TestGetTools:
 # is_write_tool
 # ---------------------------------------------------------------------------
 
+
 class TestIsWriteTool:
     def test_write_tools(self):
         assert is_write_tool("upsert_dictionary_entries") is True
@@ -76,6 +78,7 @@ class TestIsWriteTool:
 # ---------------------------------------------------------------------------
 # call_tool
 # ---------------------------------------------------------------------------
+
 
 class TestCallTool:
     @pytest.mark.asyncio
@@ -94,13 +97,18 @@ class TestCallTool:
 
         # Monkey-patch just for this test
         import shared.tool_registry as reg
+
         original = reg._TOOL_FUNCTIONS["get_bible_chunk"]
         reg._TOOL_FUNCTIONS["get_bible_chunk"] = fake_get_bible_chunk
         try:
-            await call_tool("get_bible_chunk", {
-                "language_code": "english",
-                "save_to_file": "should_be_stripped",
-            }, None)
+            await call_tool(
+                "get_bible_chunk",
+                {
+                    "language_code": "english",
+                    "save_to_file": "should_be_stripped",
+                },
+                None,
+            )
             assert len(calls) == 1
             assert "save_to_file" not in calls[0]
         finally:
@@ -110,6 +118,7 @@ class TestCallTool:
 # ---------------------------------------------------------------------------
 # get_tool_names
 # ---------------------------------------------------------------------------
+
 
 class TestGetToolNames:
     def test_readonly_count(self):
@@ -126,9 +135,11 @@ class TestGetToolNames:
 # T1 — Extraction completeness (Step 1)
 # ---------------------------------------------------------------------------
 
+
 class TestExtractionCompleteness:
     def test_llm_tool_loop_exports_required_symbols(self):
         import shared.llm_tool_loop as loop
+
         assert hasattr(loop, "run_tool_loop")
         assert hasattr(loop, "get_context_window")
         assert hasattr(loop, "CONVERSATIONS_COLLECTION")
@@ -137,6 +148,7 @@ class TestExtractionCompleteness:
 # ---------------------------------------------------------------------------
 # T2 — Translation tool filter: propose_verse_translation excluded from chat (Step 2)
 # ---------------------------------------------------------------------------
+
 
 class TestTranslationToolFilter:
     """After Step 2: verify propose_verse_translation is invisible to chat."""
@@ -164,13 +176,16 @@ class TestTranslationToolFilter:
 # T4 — propose_verse_translation registered in _TOOL_FUNCTIONS (Step 2)
 # ---------------------------------------------------------------------------
 
+
 class TestCallToolProposalStub:
     """After Step 2: verify propose_verse_translation stub exists and is async."""
 
     @pytest.mark.asyncio
     async def test_propose_verse_translation_stub_is_async(self):
         import inspect
+
         import shared.tool_registry as reg
+
         assert "propose_verse_translation" in reg._TOOL_FUNCTIONS, (
             "propose_verse_translation missing from _TOOL_FUNCTIONS. "
             "call_tool() raises ValueError on any resume path that reaches it."
@@ -185,11 +200,13 @@ class TestCallToolProposalStub:
 # T6 — verse_number field in propose_verse_translation schema (Step 3a)
 # ---------------------------------------------------------------------------
 
+
 class TestVerseNumberInSchema:
     """After Step 3a: verse_number is optional in schema for backward compat."""
 
     def test_verse_number_field_present(self):
         from shared.tool_registry import get_tools
+
         tools = {t["name"]: t for t in get_tools(readonly=False, translation_only=True)}
         pvt = tools["propose_verse_translation"]
         props = pvt["input_schema"]["properties"]
@@ -200,6 +217,7 @@ class TestVerseNumberInSchema:
 
     def test_verse_number_is_integer(self):
         from shared.tool_registry import get_tools
+
         tools = {t["name"]: t for t in get_tools(readonly=False, translation_only=True)}
         pvt = tools["propose_verse_translation"]
         props = pvt["input_schema"]["properties"]
@@ -208,9 +226,8 @@ class TestVerseNumberInSchema:
     def test_verse_number_is_required(self):
         """verse_number is required — used for frontend routing in both batch and chat modes."""
         from shared.tool_registry import get_tools
+
         tools = {t["name"]: t for t in get_tools(readonly=False, translation_only=True)}
         pvt = tools["propose_verse_translation"]
         required = pvt["input_schema"].get("required", [])
-        assert "verse_number" in required, (
-            "verse_number must be required for frontend routing"
-        )
+        assert "verse_number" in required, "verse_number must be required for frontend routing"

@@ -43,7 +43,7 @@ class TestListLanguages:
         result = await list_languages(mock_mcp_db)
 
         # Find Hebrew
-        heb = next(l for l in result["languages"] if l["code"] == "heb")
+        heb = next(lang for lang in result["languages"] if lang["code"] == "heb")
         assert "translation_stats" in heb
         assert "books_started" in heb["translation_stats"]
         assert "verses_translated" in heb["translation_stats"]
@@ -68,7 +68,7 @@ class TestListLanguages:
 
         result = await list_languages(mock_mcp_db)
 
-        english = next(l for l in result["languages"] if l["code"] == "english")
+        english = next(lang for lang in result["languages"] if lang["code"] == "english")
         assert "translation_stats" in english
         assert "books_started" in english["translation_stats"]
 

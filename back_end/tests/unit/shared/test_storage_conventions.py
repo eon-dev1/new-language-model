@@ -7,7 +7,7 @@ Each test's docstring names the implementation change that must make it fail.
 
 import re
 import unicodedata
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -18,7 +18,6 @@ from shared.storage_conventions import (
     utc_now_iso,
 )
 from utils.word_index.tokenizer import tokenize_verse
-
 
 # Every input where a case operation followed by NFC can behave unexpectedly
 # has the shape (cased character [+ combining mark]). Exhaustive over all
@@ -122,7 +121,7 @@ class TestFoldForSearch:
 class TestToUtcIso:
     def test_zero_microseconds_keep_fraction(self):
         """Fails if timespec="microseconds" is dropped."""
-        moment = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        moment = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         assert to_utc_iso(moment) == "2026-01-01T12:00:00.000000+00:00"
 
     def test_converts_offset_to_utc(self):
@@ -139,8 +138,8 @@ class TestToUtcIso:
 class TestUtcNowIso:
     def test_shape_and_value(self):
         """Fails if utc_now_iso stops using to_utc_iso's format or the current time."""
-        before = datetime.now(timezone.utc)
+        before = datetime.now(UTC)
         result = utc_now_iso()
-        after = datetime.now(timezone.utc)
+        after = datetime.now(UTC)
         assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}\+00:00", result)
         assert before <= datetime.fromisoformat(result) <= after

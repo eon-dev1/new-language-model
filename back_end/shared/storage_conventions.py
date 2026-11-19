@@ -13,7 +13,7 @@ different stored forms for the same input.
 """
 
 import unicodedata
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 
 def _nfc(text: str) -> str:
@@ -98,9 +98,9 @@ def to_utc_iso(moment: datetime) -> str:
     """
     if moment.utcoffset() is None:
         raise ValueError(f"naive datetime has no defined instant: {moment!r}")
-    return moment.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    return moment.astimezone(UTC).isoformat(timespec="microseconds")
 
 
 def utc_now_iso() -> str:
     """Return the current time in the stored timestamp form (see ``to_utc_iso``)."""
-    return to_utc_iso(datetime.now(timezone.utc))
+    return to_utc_iso(datetime.now(UTC))

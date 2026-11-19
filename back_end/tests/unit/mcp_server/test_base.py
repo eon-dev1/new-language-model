@@ -142,7 +142,6 @@ class TestValidateLanguage:
         assert result["language_code"] == "english"
 
 
-
 class TestValidateBookCode:
     """Tests for validate_book_code helper"""
 
@@ -215,7 +214,7 @@ class TestValidateFilename:
 
     def test_validate_filename_strips_path_traversal(self):
         """Path traversal attempts have path stripped, only basename validated"""
-        from mcp_server.tools.base import ToolError, validate_filename
+        from mcp_server.tools.base import validate_filename
 
         # "../etc/passwd" -> basename is "passwd" which is valid
         result = validate_filename("../etc/passwd")
@@ -272,7 +271,7 @@ class TestSaveResultToFile:
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
         data = {"verses": [{"verse": 1, "text": "test"}], "total": 1}
-        result = save_result_to_file(data, filename="test_output")
+        save_result_to_file(data, filename="test_output")
 
         # File should exist
         assert (tmp_path / "test_output.json").exists()
@@ -341,16 +340,17 @@ class TestSaveResultToFile:
         monkeypatch.setattr(base, "TEMP_FILES_DIR", new_dir)
 
         data = {"verses": []}
-        result = save_result_to_file(data, filename="test")
+        save_result_to_file(data, filename="test")
 
         assert new_dir.exists()
         assert (new_dir / "test.json").exists()
 
     def test_save_result_absolute_path_in_saved_to(self, tmp_path, monkeypatch):
         """saved_to contains absolute path"""
+        from pathlib import Path
+
         from mcp_server.tools import base
         from mcp_server.tools.base import save_result_to_file
-        from pathlib import Path
 
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
@@ -363,15 +363,16 @@ class TestSaveResultToFile:
     def test_save_result_file_contains_json(self, tmp_path, monkeypatch):
         """Saved file contains valid JSON matching input data"""
         import json
+
         from mcp_server.tools import base
         from mcp_server.tools.base import save_result_to_file
 
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
         data = {"verses": [{"verse": 1, "text": "Hello"}], "total": 1}
-        result = save_result_to_file(data, filename="json_test")
+        save_result_to_file(data, filename="json_test")
 
         # Read back and verify
         saved_file = tmp_path / "json_test.json"
-        content = json.loads(saved_file.read_text(encoding='utf-8'))
+        content = json.loads(saved_file.read_text(encoding="utf-8"))
         assert content == data

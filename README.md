@@ -231,7 +231,7 @@ Avoid the two fixes commonly suggested online: `--no-sandbox` disables Electron'
 | Desktop | Electron 39 |
 | Frontend | React 18, TypeScript  |
 | Build | Vite (renderer), Webpack (main process) |
-| Backend | FastAPI, Uvicorn, Python 3.10+ |
+| Backend | FastAPI, Uvicorn, Python 3.14.10 |
 | Database | MongoDB (bundled binary, authentication enforced), Motor async driver |
 | AI | OpenRouter, local LLM via llama.cpp |
 | MCP | Model Context Protocol |

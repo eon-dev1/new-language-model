@@ -7,7 +7,6 @@ Run with: pytest tests/unit/phrase_index/test_scheduler.py -v
 """
 
 import asyncio
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -62,7 +61,9 @@ def reset_scheduler_state():
 
 @pytest.mark.asyncio
 async def test_end_to_end_regression_non_base_actually_rebuilds(
-    fast_debounce, spy_builder, mock_connector,
+    fast_debounce,
+    spy_builder,
+    mock_connector,
 ):
     """
     Load-bearing: a schedule() for a non-base lang MUST cause build_phrase_index
@@ -76,7 +77,9 @@ async def test_end_to_end_regression_non_base_actually_rebuilds(
 
 @pytest.mark.asyncio
 async def test_two_puts_within_window_coalesce(
-    fast_debounce, spy_builder, mock_connector,
+    fast_debounce,
+    spy_builder,
+    mock_connector,
 ):
     """Two calls inside the debounce window → one rebuild after it settles."""
     await sched_mod.schedule("bughotu")
@@ -88,7 +91,9 @@ async def test_two_puts_within_window_coalesce(
 
 @pytest.mark.asyncio
 async def test_burst_of_calls_cancels_pending(
-    fast_debounce, spy_builder, mock_connector,
+    fast_debounce,
+    spy_builder,
+    mock_connector,
 ):
     """A burst of N schedule() calls collapses to exactly one rebuild."""
     for _ in range(10):
@@ -100,7 +105,9 @@ async def test_burst_of_calls_cancels_pending(
 
 @pytest.mark.asyncio
 async def test_base_language_short_circuits(
-    fast_debounce, spy_builder, mock_connector,
+    fast_debounce,
+    spy_builder,
+    mock_connector,
 ):
     """schedule('english') is a no-op — no builder call, no task queued."""
     await sched_mod.schedule("english")
@@ -111,7 +118,9 @@ async def test_base_language_short_circuits(
 
 @pytest.mark.asyncio
 async def test_scheduler_defensive_lowercase(
-    fast_debounce, spy_builder, mock_connector,
+    fast_debounce,
+    spy_builder,
+    mock_connector,
 ):
     """
     schedule('English') short-circuits as if it were 'english' — catches
@@ -124,7 +133,9 @@ async def test_scheduler_defensive_lowercase(
 
 @pytest.mark.asyncio
 async def test_pending_cleaned_up_after_completion(
-    fast_debounce, spy_builder, mock_connector,
+    fast_debounce,
+    spy_builder,
+    mock_connector,
 ):
     """_pending has no entry once the rebuild finishes."""
     await sched_mod.schedule("bughotu")
@@ -134,9 +145,12 @@ async def test_pending_cleaned_up_after_completion(
 
 @pytest.mark.asyncio
 async def test_builder_exception_logged_not_raised(
-    fast_debounce, mock_connector, monkeypatch,
+    fast_debounce,
+    mock_connector,
+    monkeypatch,
 ):
     """A builder exception inside _debounced_rebuild is logged, not raised."""
+
     async def _raiser(db, language_code):
         raise RuntimeError("simulated build failure")
 
@@ -150,7 +164,9 @@ async def test_builder_exception_logged_not_raised(
 
 @pytest.mark.asyncio
 async def test_global_lock_serializes_concurrent_rebuilds(
-    fast_debounce, mock_connector, monkeypatch,
+    fast_debounce,
+    mock_connector,
+    monkeypatch,
 ):
     """
     Single global _rebuild_lock serializes concurrent rebuilds. Prove that
@@ -179,7 +195,9 @@ async def test_global_lock_serializes_concurrent_rebuilds(
 
 @pytest.mark.asyncio
 async def test_inflight_cancel_releases_lock_and_self_heals(
-    fast_debounce, mock_connector, monkeypatch,
+    fast_debounce,
+    mock_connector,
+    monkeypatch,
 ):
     """
     Evidence for accepted failure mode #2: an in-flight cancel produces a
@@ -217,7 +235,8 @@ async def test_inflight_cancel_releases_lock_and_self_heals(
     await asyncio.sleep(fast_debounce * 6)
 
     # First task was cancelled mid-build.
-    assert first_task is not None and first_task.done()
+    assert first_task is not None
+    assert first_task.done()
 
     # Lock is released — the second rebuild ran (not stuck).
     assert fast_calls == ["bughotu"]

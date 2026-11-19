@@ -48,7 +48,15 @@ def _spawn(port: int, db_path: Path, auth: bool) -> subprocess.Popen:
     (db_path / "WiredTiger.lock").unlink(missing_ok=True)
     (db_path / "mongod.lock").unlink(missing_ok=True)
 
-    args = [str(_mongod_binary()), "--port", str(port), "--dbpath", str(db_path), "--bind_ip", "127.0.0.1"]
+    args = [
+        str(_mongod_binary()),
+        "--port",
+        str(port),
+        "--dbpath",
+        str(db_path),
+        "--bind_ip",
+        "127.0.0.1",
+    ]
     if auth:
         args.append("--auth")
 
@@ -56,7 +64,9 @@ def _spawn(port: int, db_path: Path, auth: bool) -> subprocess.Popen:
         args,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        env={**os.environ, "GLIBC_TUNABLES": "glibc.pthread.rseq=0"} if sys.platform == "linux" else {**os.environ},
+        env={**os.environ, "GLIBC_TUNABLES": "glibc.pthread.rseq=0"}
+        if sys.platform == "linux"
+        else {**os.environ},
     )
     for _ in range(30):
         if proc.poll() is not None:

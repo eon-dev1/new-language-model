@@ -6,13 +6,13 @@ This module contains no side effects - purely functional validation.
 """
 
 import re
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from utils.schema_enforcer.schema_definition import (
     BOOK_CODE_PATTERN,
     BOOK_ORDER_RANGE,
 )
-
 
 # Type alias for validator functions
 ValidatorFunc = Callable[[Any], list[str]]
@@ -196,13 +196,17 @@ def validate_embedded_schema(doc: dict, schema: dict, collection_name: str) -> l
             for item in value:
                 if not isinstance(item, dict):
                     continue
-                for sub_issue in validate_required_fields(item, sub_schema):
-                    issues.append(f"{collection_name}.{field_name}[]: {sub_issue}")
+                issues.extend(
+                    f"{collection_name}.{field_name}[]: {sub_issue}"
+                    for sub_issue in validate_required_fields(item, sub_schema)
+                )
         elif field_type is dict:
             if not isinstance(value, dict):
                 continue
-            for sub_issue in validate_required_fields(value, sub_schema):
-                issues.append(f"{collection_name}.{field_name}: {sub_issue}")
+            issues.extend(
+                f"{collection_name}.{field_name}: {sub_issue}"
+                for sub_issue in validate_required_fields(value, sub_schema)
+            )
         # else: field type not declared as list or dict — nothing safe to recurse into
 
     return issues
@@ -233,8 +237,7 @@ def validate_document(doc: dict, schema: dict, collection_name: str) -> list[str
         if "book_code" in doc:
             issues.extend(validate_book_code(doc["book_code"]))
 
-    elif collection_name == "base_structure_bible":
-        if "book_order" in doc:
-            issues.extend(validate_book_order(doc["book_order"]))
+    elif collection_name == "base_structure_bible" and "book_order" in doc:
+        issues.extend(validate_book_order(doc["book_order"]))
 
     return issues

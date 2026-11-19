@@ -12,20 +12,21 @@ Verifies:
 - GET against a manually-seeded title-less note returns 500 (loud-failure)
 """
 
+import uuid
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
+
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
-from typing import AsyncGenerator
-from datetime import datetime, timezone
-import uuid
 
 from constants import Collection
 
-
 # === Cleanup fixture ===
 
+
 @pytest_asyncio.fixture
-async def clean_notes_language(connected_db) -> AsyncGenerator[str, None]:
+async def clean_notes_language(connected_db) -> AsyncGenerator[str]:
     """Provide a unique test language code and clean up language_notes after the test."""
     lang = f"test_mem_{uuid.uuid4().hex[:8]}"
     yield lang
@@ -35,18 +36,16 @@ async def clean_notes_language(connected_db) -> AsyncGenerator[str, None]:
 
 # === Helper ===
 
-async def _create_note(
-    client: AsyncClient, lang: str, title: str, text: str
-) -> str:
+
+async def _create_note(client: AsyncClient, lang: str, title: str, text: str) -> str:
     """POST a note and return the note_id."""
-    resp = await client.post(
-        f"/api/memories/{lang}/notes", json={"title": title, "text": text}
-    )
+    resp = await client.post(f"/api/memories/{lang}/notes", json={"title": title, "text": text})
     assert resp.status_code == 200, f"Setup POST failed: {resp.text}"
     return resp.json()["note_id"]
 
 
 # === Tests ===
+
 
 class TestNotesEmptyState:
     """GET /api/memories/{language}/notes with no notes document."""
@@ -75,12 +74,13 @@ class TestNotesCreate:
         """POST should return success=True and a note_id."""
         resp = await async_client.post(
             f"/api/memories/{clean_notes_language}/notes",
-            json={"title": "Vowel rule", "text": "A useful language note"}
+            json={"title": "Vowel rule", "text": "A useful language note"},
         )
         assert resp.status_code == 200
         data = resp.json()
         assert data["success"] is True
-        assert isinstance(data["note_id"], str) and len(data["note_id"]) > 0
+        assert isinstance(data["note_id"], str)
+        assert len(data["note_id"]) > 0
         assert data["language_code"] == clean_notes_language
 
     @pytest.mark.asyncio
@@ -89,8 +89,10 @@ class TestNotesCreate:
     ):
         """Created note should appear in GET response."""
         note_id = await _create_note(
-            async_client, clean_notes_language,
-            "Vowel length", "Vowels are long in open syllables",
+            async_client,
+            clean_notes_language,
+            "Vowel length",
+            "Vowels are long in open syllables",
         )
 
         resp = await async_client.get(f"/api/memories/{clean_notes_language}/notes")
@@ -118,9 +120,7 @@ class TestNotesCreate:
         self, async_client: AsyncClient, clean_notes_language: str
     ):
         """Created note should have created_at and updated_at timestamps."""
-        await _create_note(
-            async_client, clean_notes_language, "T", "Timestamped note"
-        )
+        await _create_note(async_client, clean_notes_language, "T", "Timestamped note")
 
         resp = await async_client.get(f"/api/memories/{clean_notes_language}/notes")
         note = resp.json()["notes"][0]
@@ -128,9 +128,7 @@ class TestNotesCreate:
         assert "updated_at" in note
 
     @pytest.mark.asyncio
-    async def test_post_multiple_notes(
-        self, async_client: AsyncClient, clean_notes_language: str
-    ):
+    async def test_post_multiple_notes(self, async_client: AsyncClient, clean_notes_language: str):
         """Multiple POST calls should accumulate notes."""
         await _create_note(async_client, clean_notes_language, "T1", "Note one")
         await _create_note(async_client, clean_notes_language, "T2", "Note two")
@@ -159,7 +157,7 @@ class TestNotesUpdate:
 
         resp = await async_client.put(
             f"/api/memories/{clean_notes_language}/notes/{note_id}",
-            json={"title": "New title", "text": "Updated text"}
+            json={"title": "New title", "text": "Updated text"},
         )
         assert resp.status_code == 200
         assert resp.json()["success"] is True
@@ -174,23 +172,26 @@ class TestNotesUpdate:
         self, async_client: AsyncClient, clean_notes_language: str
     ):
         """PUT should change updated_at timestamp."""
-        note_id = await _create_note(
-            async_client, clean_notes_language, "T", "Before update"
-        )
+        note_id = await _create_note(async_client, clean_notes_language, "T", "Before update")
 
         get_before = await async_client.get(f"/api/memories/{clean_notes_language}/notes")
-        updated_at_before = next(n for n in get_before.json()["notes"] if n["id"] == note_id)["updated_at"]
+        updated_at_before = next(n for n in get_before.json()["notes"] if n["id"] == note_id)[
+            "updated_at"
+        ]
 
         import asyncio
+
         await asyncio.sleep(0.01)
 
         await async_client.put(
             f"/api/memories/{clean_notes_language}/notes/{note_id}",
-            json={"title": "T", "text": "After update"}
+            json={"title": "T", "text": "After update"},
         )
 
         get_after = await async_client.get(f"/api/memories/{clean_notes_language}/notes")
-        updated_at_after = next(n for n in get_after.json()["notes"] if n["id"] == note_id)["updated_at"]
+        updated_at_after = next(n for n in get_after.json()["notes"] if n["id"] == note_id)[
+            "updated_at"
+        ]
 
         assert updated_at_after > updated_at_before
 
@@ -202,7 +203,7 @@ class TestNotesUpdate:
         fake_id = str(uuid.uuid4())
         resp = await async_client.put(
             f"/api/memories/{clean_notes_language}/notes/{fake_id}",
-            json={"title": "T", "text": "Should not work"}
+            json={"title": "T", "text": "Should not work"},
         )
         assert resp.status_code == 404
 
@@ -215,13 +216,9 @@ class TestNotesDelete:
         self, async_client: AsyncClient, clean_notes_language: str
     ):
         """DELETE should remove the note from GET results."""
-        note_id = await _create_note(
-            async_client, clean_notes_language, "T", "To be deleted"
-        )
+        note_id = await _create_note(async_client, clean_notes_language, "T", "To be deleted")
 
-        resp = await async_client.delete(
-            f"/api/memories/{clean_notes_language}/notes/{note_id}"
-        )
+        resp = await async_client.delete(f"/api/memories/{clean_notes_language}/notes/{note_id}")
         assert resp.status_code == 200
         assert resp.json()["success"] is True
 
@@ -230,14 +227,10 @@ class TestNotesDelete:
         assert note_id not in ids
 
     @pytest.mark.asyncio
-    async def test_delete_reduces_count(
-        self, async_client: AsyncClient, clean_notes_language: str
-    ):
+    async def test_delete_reduces_count(self, async_client: AsyncClient, clean_notes_language: str):
         """Count should decrease by 1 after delete."""
         await _create_note(async_client, clean_notes_language, "Keep", "Keep this")
-        note_id = await _create_note(
-            async_client, clean_notes_language, "Del", "Delete this"
-        )
+        note_id = await _create_note(async_client, clean_notes_language, "Del", "Delete this")
 
         await async_client.delete(f"/api/memories/{clean_notes_language}/notes/{note_id}")
 
@@ -252,9 +245,7 @@ class TestNotesDelete:
     ):
         """DELETE with unknown note_id should return 404."""
         fake_id = str(uuid.uuid4())
-        resp = await async_client.delete(
-            f"/api/memories/{clean_notes_language}/notes/{fake_id}"
-        )
+        resp = await async_client.delete(f"/api/memories/{clean_notes_language}/notes/{fake_id}")
         assert resp.status_code == 404
 
 
@@ -267,8 +258,7 @@ class TestNotesValidation:
     ):
         """POST with empty text → 422."""
         resp = await async_client.post(
-            f"/api/memories/{clean_notes_language}/notes",
-            json={"title": "T", "text": ""}
+            f"/api/memories/{clean_notes_language}/notes", json={"title": "T", "text": ""}
         )
         assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
 
@@ -278,8 +268,7 @@ class TestNotesValidation:
     ):
         """POST with empty title → 422."""
         resp = await async_client.post(
-            f"/api/memories/{clean_notes_language}/notes",
-            json={"title": "", "text": "Body"}
+            f"/api/memories/{clean_notes_language}/notes", json={"title": "", "text": "Body"}
         )
         assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
 
@@ -289,8 +278,7 @@ class TestNotesValidation:
     ):
         """POST without text field → 422."""
         resp = await async_client.post(
-            f"/api/memories/{clean_notes_language}/notes",
-            json={"title": "T"}
+            f"/api/memories/{clean_notes_language}/notes", json={"title": "T"}
         )
         assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
 
@@ -300,8 +288,7 @@ class TestNotesValidation:
     ):
         """POST without title field → 422."""
         resp = await async_client.post(
-            f"/api/memories/{clean_notes_language}/notes",
-            json={"text": "Body"}
+            f"/api/memories/{clean_notes_language}/notes", json={"text": "Body"}
         )
         assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
 
@@ -311,8 +298,7 @@ class TestNotesValidation:
     ):
         """POST with whitespace-only text → 422 (validator strips first then checks)."""
         resp = await async_client.post(
-            f"/api/memories/{clean_notes_language}/notes",
-            json={"title": "T", "text": "   "}
+            f"/api/memories/{clean_notes_language}/notes", json={"title": "T", "text": "   "}
         )
         assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
 
@@ -322,8 +308,7 @@ class TestNotesValidation:
     ):
         """POST with whitespace-only title → 422 (validator strips first then checks)."""
         resp = await async_client.post(
-            f"/api/memories/{clean_notes_language}/notes",
-            json={"title": "   ", "text": "Body"}
+            f"/api/memories/{clean_notes_language}/notes", json={"title": "   ", "text": "Body"}
         )
         assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
 
@@ -334,7 +319,7 @@ class TestNotesValidation:
         """POST with surrounding whitespace → 200, stored values are stripped."""
         resp = await async_client.post(
             f"/api/memories/{clean_notes_language}/notes",
-            json={"title": "  Padded title  ", "text": "  Padded body  "}
+            json={"title": "  Padded title  ", "text": "  Padded body  "},
         )
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         note_id = resp.json()["note_id"]
@@ -350,8 +335,7 @@ class TestNotesValidation:
     ):
         """POST with title > 200 chars → 422."""
         resp = await async_client.post(
-            f"/api/memories/{clean_notes_language}/notes",
-            json={"title": "x" * 201, "text": "Body"}
+            f"/api/memories/{clean_notes_language}/notes", json={"title": "x" * 201, "text": "Body"}
         )
         assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
 
@@ -360,13 +344,10 @@ class TestNotesValidation:
         self, async_client: AsyncClient, clean_notes_language: str
     ):
         """PUT with empty text → 422."""
-        note_id = await _create_note(
-            async_client, clean_notes_language, "T", "Original text"
-        )
+        note_id = await _create_note(async_client, clean_notes_language, "T", "Original text")
 
         resp = await async_client.put(
-            f"/api/memories/{clean_notes_language}/notes/{note_id}",
-            json={"title": "T", "text": ""}
+            f"/api/memories/{clean_notes_language}/notes/{note_id}", json={"title": "T", "text": ""}
         )
         assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
 
@@ -375,13 +356,11 @@ class TestNotesValidation:
         self, async_client: AsyncClient, clean_notes_language: str
     ):
         """PUT with whitespace-only title → 422."""
-        note_id = await _create_note(
-            async_client, clean_notes_language, "T", "Body"
-        )
+        note_id = await _create_note(async_client, clean_notes_language, "T", "Body")
 
         resp = await async_client.put(
             f"/api/memories/{clean_notes_language}/notes/{note_id}",
-            json={"title": "   ", "text": "Body"}
+            json={"title": "   ", "text": "Body"},
         )
         assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
 
@@ -396,20 +375,22 @@ class TestNotesReadLoudFailure:
         """Manually seed a note missing `title`; GET must return 500 (Pydantic ValidationError)."""
         db = connected_db.get_database()
         collection = db[Collection.LANGUAGE_NOTES]
-        now = datetime.now(timezone.utc)
-        await collection.insert_one({
-            "language_code": clean_notes_language,
-            "notes": [
-                {
-                    "id": str(uuid.uuid4()),
-                    # NB: no title field — simulates a pre-migration legacy doc
-                    "text": "Legacy note without title",
-                    "created_at": now,
-                    "updated_at": now,
-                }
-            ],
-            "updated_at": now,
-        })
+        now = datetime.now(UTC)
+        await collection.insert_one(
+            {
+                "language_code": clean_notes_language,
+                "notes": [
+                    {
+                        "id": str(uuid.uuid4()),
+                        # NB: no title field — simulates a pre-migration legacy doc
+                        "text": "Legacy note without title",
+                        "created_at": now,
+                        "updated_at": now,
+                    }
+                ],
+                "updated_at": now,
+            }
+        )
 
         resp = await async_client.get(f"/api/memories/{clean_notes_language}/notes")
         assert resp.status_code == 500, (

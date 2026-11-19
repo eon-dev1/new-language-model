@@ -6,8 +6,7 @@ Run with: pytest tests/unit/schema_enforcer/test_report.py -v
 """
 
 import json
-import pytest
-from datetime import datetime
+from datetime import UTC, datetime
 
 
 class TestEnforcementReport:
@@ -60,12 +59,12 @@ class TestEnforcementReport:
 
     def test_report_timestamp_set(self):
         """Report has timestamp on creation"""
-        from datetime import timezone
+
         from utils.schema_enforcer.report import EnforcementReport
 
-        before = datetime.now(timezone.utc)
+        before = datetime.now(UTC)
         report = EnforcementReport()
-        after = datetime.now(timezone.utc)
+        after = datetime.now(UTC)
 
         assert report.timestamp is not None
         assert before <= report.timestamp <= after

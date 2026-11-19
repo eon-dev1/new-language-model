@@ -20,22 +20,23 @@ import pytest
 from db_connector.sqlite_connection import run_db
 from db_connector.sqlite_schema import init_schema
 
-
-EXPECTED_TABLES = frozenset({
-    "languages",
-    "bible_texts",
-    "bible_books",
-    "base_structure_bible",
-    "dictionaries",
-    "entries",
-    "grammar_systems",
-    "correction_log",
-    "notes",
-    "chat_conversations",
-    "messages",
-    "word_index",
-    "phrase_index",
-})
+EXPECTED_TABLES = frozenset(
+    {
+        "languages",
+        "bible_texts",
+        "bible_books",
+        "base_structure_bible",
+        "dictionaries",
+        "entries",
+        "grammar_systems",
+        "correction_log",
+        "notes",
+        "chat_conversations",
+        "messages",
+        "word_index",
+        "phrase_index",
+    }
+)
 
 MIGRATED_TOP_LEVEL = (
     "languages",
@@ -114,7 +115,7 @@ class TestPrimaryKeys:
         assert id_col[3] == 1, f"{table}.id is not NOT NULL"
 
     @pytest.mark.parametrize(
-        "table, pk_sql",
+        ("table", "pk_sql"),
         [
             ("word_index", "PRIMARY KEY (language_code, word)"),
             ("phrase_index", "PRIMARY KEY (language_code, phrase)"),
@@ -175,9 +176,7 @@ class TestCheckConstraints:
         await run_db(init_schema, write=True)
         await run_db(lambda c: self._insert_base_structure(c, "b1", book_order), write=True)
         stored = await run_db(
-            lambda c: c.execute(
-                "SELECT book_order FROM base_structure_bible"
-            ).fetchone()[0]
+            lambda c: c.execute("SELECT book_order FROM base_structure_bible").fetchone()[0]
         )
         assert stored == book_order
 
@@ -195,38 +194,38 @@ class TestGeneratedColumns:
                 "INSERT INTO bible_books (id, data) VALUES (?, ?)",
                 (
                     "bb1",
-                    json.dumps({
-                        "language_code": "tok_pisin",
-                        "book_code": "genesis",
-                        "metadata": {"canonical_order": 1},
-                    }),
+                    json.dumps(
+                        {
+                            "language_code": "tok_pisin",
+                            "book_code": "genesis",
+                            "metadata": {"canonical_order": 1},
+                        }
+                    ),
                 ),
             )
             conn.execute(
                 "INSERT INTO correction_log (id, data) VALUES (?, ?)",
                 (
                     "cl1",
-                    json.dumps({
-                        "language_code": "bughotu",
-                        "content_type": "verse",
-                        "created_at": "2024-01-01T00:00:00.000000+00:00",
-                    }),
+                    json.dumps(
+                        {
+                            "language_code": "bughotu",
+                            "content_type": "verse",
+                            "created_at": "2024-01-01T00:00:00.000000+00:00",
+                        }
+                    ),
                 ),
             )
 
         await run_db(_insert, write=True)
 
         def _read(conn):
-            lang = conn.execute(
-                "SELECT language_code FROM languages WHERE id='lang1'"
-            ).fetchone()
+            lang = conn.execute("SELECT language_code FROM languages WHERE id='lang1'").fetchone()
             book = conn.execute(
-                "SELECT language_code, book_code, canonical_order "
-                "FROM bible_books WHERE id='bb1'"
+                "SELECT language_code, book_code, canonical_order FROM bible_books WHERE id='bb1'"
             ).fetchone()
             log = conn.execute(
-                "SELECT language_code, content_type, created_at "
-                "FROM correction_log WHERE id='cl1'"
+                "SELECT language_code, content_type, created_at FROM correction_log WHERE id='cl1'"
             ).fetchone()
             return lang, book, log
 
@@ -386,8 +385,6 @@ class TestEntriesExamplesDefault:
                 """INSERT INTO entries (dictionary_id, word, definition)
                    VALUES ('d1', 'hello', 'greeting')"""
             )
-            return conn.execute(
-                "SELECT examples FROM entries WHERE word='hello'"
-            ).fetchone()[0]
+            return conn.execute("SELECT examples FROM entries WHERE word='hello'").fetchone()[0]
 
         assert await run_db(_insert_without_examples, write=True) == "[]"

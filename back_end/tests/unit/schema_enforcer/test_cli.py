@@ -5,8 +5,6 @@ TDD Step 5: These tests are written BEFORE the implementation.
 Run with: pytest tests/unit/schema_enforcer/test_cli.py -v
 """
 
-import pytest
-
 
 class TestCliArgumentParsing:
     """Tests for CLI argument parsing"""

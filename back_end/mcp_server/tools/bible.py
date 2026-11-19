@@ -15,13 +15,13 @@ from math import ceil
 from typing import Any
 
 from mcp_server.tools.base import (
+    VALID_FILENAME_PATTERN,
     ToolError,
     error_response,
-    success_response,
-    validate_language,
-    validate_book_code,
     save_result_to_file,
-    VALID_FILENAME_PATTERN,
+    success_response,
+    validate_book_code,
+    validate_language,
 )
 
 
@@ -136,22 +136,18 @@ async def get_chapter(
                     {"language_code": language_code, "book_code": book_code},
                 )
             )
-        else:
-            return error_response(
-                ToolError(
-                    "not_found",
-                    f"Chapter {chapter} not found in '{book_code}'",
-                    {"book_code": book_code, "chapter": chapter},
-                )
+        return error_response(
+            ToolError(
+                "not_found",
+                f"Chapter {chapter} not found in '{book_code}'",
+                {"book_code": book_code, "chapter": chapter},
             )
+        )
 
     verses = []
     for doc in docs:
         # Normalize text field based on language
-        if is_english:
-            text = doc.get("english_text", "")
-        else:
-            text = doc.get("translated_text", "")
+        text = doc.get("english_text", "") if is_english else doc.get("translated_text", "")
 
         verse_data = {
             "verse": doc["verse"],
@@ -242,10 +238,7 @@ async def get_bible_chunk(
     verses = []
     for doc in docs:
         # Normalize text field
-        if is_english:
-            text = doc.get("english_text", "")
-        else:
-            text = doc.get("translated_text", "")
+        text = doc.get("english_text", "") if is_english else doc.get("translated_text", "")
 
         verses.append(
             {
@@ -390,14 +383,16 @@ async def save_bible_batches(
 
     # Handle empty result (0 verses)
     if total_batches == 0:
-        return success_response({
-            "batches_saved": 0,
-            "files": [],
-            "verses_saved": 0,
-            "first_batch": 0,
-            "last_batch": 0,
-            "total_batches_available": 0,
-        })
+        return success_response(
+            {
+                "batches_saved": 0,
+                "files": [],
+                "verses_saved": 0,
+                "first_batch": 0,
+                "last_batch": 0,
+                "total_batches_available": 0,
+            }
+        )
 
     # Resolve batch_end (None → all, clamp if > total)
     resolved_end = batch_end if batch_end is not None else total_batches
@@ -405,14 +400,16 @@ async def save_bible_batches(
 
     # Handle start > total_batches (empty result, not error)
     if batch_start > total_batches:
-        return success_response({
-            "batches_saved": 0,
-            "files": [],
-            "verses_saved": 0,
-            "first_batch": batch_start,
-            "last_batch": batch_start,
-            "total_batches_available": total_batches,
-        })
+        return success_response(
+            {
+                "batches_saved": 0,
+                "files": [],
+                "verses_saved": 0,
+                "first_batch": batch_start,
+                "last_batch": batch_start,
+                "total_batches_available": total_batches,
+            }
+        )
 
     # === Phase 4: Loop and Save ===
 
@@ -434,17 +431,16 @@ async def save_bible_batches(
         # Build verse list
         verses = []
         for doc in docs:
-            if is_english:
-                text = doc.get("english_text", "")
-            else:
-                text = doc.get("translated_text", "")
+            text = doc.get("english_text", "") if is_english else doc.get("translated_text", "")
 
-            verses.append({
-                "book_code": doc["book_code"],
-                "chapter": doc["chapter"],
-                "verse": doc["verse"],
-                "text": text,
-            })
+            verses.append(
+                {
+                    "book_code": doc["book_code"],
+                    "chapter": doc["chapter"],
+                    "verse": doc["verse"],
+                    "text": text,
+                }
+            )
 
         # Build result structure for this batch
         batch_result = {
@@ -458,26 +454,30 @@ async def save_bible_batches(
         filename = f"{prefix}_{batch_num:03d}"
         try:
             file_info = save_result_to_file(batch_result, filename=filename)
-            files.append({
-                "batch": batch_num,
-                "filename": file_info["filename"],
-                "saved_to": file_info["saved_to"],
-                "record_count": len(verses),
-            })
+            files.append(
+                {
+                    "batch": batch_num,
+                    "filename": file_info["filename"],
+                    "saved_to": file_info["saved_to"],
+                    "record_count": len(verses),
+                }
+            )
             total_saved += len(verses)
         except ToolError as e:
             return error_response(e)
 
     # === Phase 5: Return Summary ===
 
-    return success_response({
-        "batches_saved": len(files),
-        "files": files,
-        "verses_saved": total_saved,
-        "first_batch": batch_start,
-        "last_batch": resolved_end,
-        "total_batches_available": total_batches,
-    })
+    return success_response(
+        {
+            "batches_saved": len(files),
+            "files": files,
+            "verses_saved": total_saved,
+            "first_batch": batch_start,
+            "last_batch": resolved_end,
+            "total_batches_available": total_batches,
+        }
+    )
 
 
 async def get_parallel_verses(
@@ -519,9 +519,7 @@ async def get_parallel_verses(
 
     # 1. Check for empty input
     if not language_codes:
-        return error_response(
-            ToolError("invalid_input", "language_codes cannot be empty")
-        )
+        return error_response(ToolError("invalid_input", "language_codes cannot be empty"))
 
     # 2. Normalize and deduplicate FIRST (case-insensitive)
     language_codes = list(dict.fromkeys(code.lower().strip() for code in language_codes))
@@ -533,26 +531,18 @@ async def get_parallel_verses(
         )
 
     if len(language_codes) > 10:
-        return error_response(
-            ToolError("invalid_input", "Maximum 10 languages per request")
-        )
+        return error_response(ToolError("invalid_input", "Maximum 10 languages per request"))
 
     # 4. Validate chapter
     if chapter < 1:
-        return error_response(
-            ToolError("invalid_input", "chapter must be >= 1")
-        )
+        return error_response(ToolError("invalid_input", "chapter must be >= 1"))
 
     # 5. Validate verse range
     if verse_start is not None and verse_start < 1:
-        return error_response(
-            ToolError("invalid_input", "verse_start must be >= 1")
-        )
+        return error_response(ToolError("invalid_input", "verse_start must be >= 1"))
 
     if verse_start is not None and verse_end is not None and verse_start > verse_end:
-        return error_response(
-            ToolError("invalid_input", "verse_start cannot exceed verse_end")
-        )
+        return error_response(ToolError("invalid_input", "verse_start cannot exceed verse_end"))
 
     # 6. Validate all languages exist (fail-fast) and store config
     lang_configs = {}
@@ -678,14 +668,15 @@ async def get_parallel_verses(
         )
 
     # Build parallel_verses array
-    parallel_verses = []
-    for verse_num in sorted_verses:
-        parallel_verses.append({
+    parallel_verses = [
+        {
             "book_code": book_code,
             "chapter": chapter,
             "verse": verse_num,
             "translations": verses_by_number[verse_num],
-        })
+        }
+        for verse_num in sorted_verses
+    ]
 
     # Build missing_translations
     missing_translations = {}

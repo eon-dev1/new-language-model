@@ -2,18 +2,19 @@
 """Tests for USFM book code mapping functionality."""
 
 import pytest
+
 from utils.usfm_parser.usfm_book_codes import (
+    BOOK_CODE_TO_USFM,
     USFM_BOOK_DATA,
     USFM_TO_BOOK_CODE,
     USFM_TO_BOOK_NAME,
-    BOOK_CODE_TO_USFM,
-    usfm_code_to_book_code,
-    usfm_code_to_book_name,
     book_code_to_usfm_code,
     book_name_to_book_code,
-    is_valid_usfm_code,
-    get_all_usfm_codes,
     get_all_book_codes,
+    get_all_usfm_codes,
+    is_valid_usfm_code,
+    usfm_code_to_book_code,
+    usfm_code_to_book_name,
 )
 
 
@@ -28,37 +29,40 @@ class TestUSFMBookCodeMappings:
 
     def test_all_usfm_codes_are_uppercase(self):
         """USFM codes should be uppercase."""
-        for usfm_code in USFM_BOOK_DATA.keys():
+        for usfm_code in USFM_BOOK_DATA:
             assert usfm_code == usfm_code.upper()
 
 
 class TestUSFMCodeToBookCode:
     """Test usfm_code_to_book_code function."""
 
-    @pytest.mark.parametrize("usfm_code,expected", [
-        ("GEN", "genesis"),
-        ("EXO", "exodus"),
-        ("LEV", "leviticus"),
-        ("NUM", "numbers"),
-        ("DEU", "deuteronomy"),
-        ("1SA", "1_samuel"),
-        ("2SA", "2_samuel"),
-        ("1KI", "1_kings"),
-        ("2KI", "2_kings"),
-        ("1CH", "1_chronicles"),
-        ("2CH", "2_chronicles"),
-        ("PSA", "psalms"),
-        ("SNG", "song_of_solomon"),
-        ("MAT", "matthew"),
-        ("MRK", "mark"),
-        ("LUK", "luke"),
-        ("JHN", "john"),
-        ("ACT", "acts"),
-        ("ROM", "romans"),
-        ("1CO", "1_corinthians"),
-        ("2CO", "2_corinthians"),
-        ("REV", "revelation"),
-    ])
+    @pytest.mark.parametrize(
+        ("usfm_code", "expected"),
+        [
+            ("GEN", "genesis"),
+            ("EXO", "exodus"),
+            ("LEV", "leviticus"),
+            ("NUM", "numbers"),
+            ("DEU", "deuteronomy"),
+            ("1SA", "1_samuel"),
+            ("2SA", "2_samuel"),
+            ("1KI", "1_kings"),
+            ("2KI", "2_kings"),
+            ("1CH", "1_chronicles"),
+            ("2CH", "2_chronicles"),
+            ("PSA", "psalms"),
+            ("SNG", "song_of_solomon"),
+            ("MAT", "matthew"),
+            ("MRK", "mark"),
+            ("LUK", "luke"),
+            ("JHN", "john"),
+            ("ACT", "acts"),
+            ("ROM", "romans"),
+            ("1CO", "1_corinthians"),
+            ("2CO", "2_corinthians"),
+            ("REV", "revelation"),
+        ],
+    )
     def test_valid_usfm_codes(self, usfm_code, expected):
         """Test conversion of valid USFM codes."""
         assert usfm_code_to_book_code(usfm_code) == expected
@@ -79,15 +83,18 @@ class TestUSFMCodeToBookCode:
 class TestUSFMCodeToBookName:
     """Test usfm_code_to_book_name function."""
 
-    @pytest.mark.parametrize("usfm_code,expected", [
-        ("GEN", "Genesis"),
-        ("1SA", "1 Samuel"),
-        ("2KI", "2 Kings"),
-        ("SNG", "Song of Solomon"),
-        ("MAT", "Matthew"),
-        ("1CO", "1 Corinthians"),
-        ("REV", "Revelation"),
-    ])
+    @pytest.mark.parametrize(
+        ("usfm_code", "expected"),
+        [
+            ("GEN", "Genesis"),
+            ("1SA", "1 Samuel"),
+            ("2KI", "2 Kings"),
+            ("SNG", "Song of Solomon"),
+            ("MAT", "Matthew"),
+            ("1CO", "1 Corinthians"),
+            ("REV", "Revelation"),
+        ],
+    )
     def test_valid_usfm_codes(self, usfm_code, expected):
         """Test conversion to display names."""
         assert usfm_code_to_book_name(usfm_code) == expected
@@ -100,14 +107,17 @@ class TestUSFMCodeToBookName:
 class TestBookCodeToUSFM:
     """Test book_code_to_usfm_code function."""
 
-    @pytest.mark.parametrize("book_code,expected", [
-        ("genesis", "GEN"),
-        ("exodus", "EXO"),
-        ("1_samuel", "1SA"),
-        ("song_of_solomon", "SNG"),
-        ("matthew", "MAT"),
-        ("revelation", "REV"),
-    ])
+    @pytest.mark.parametrize(
+        ("book_code", "expected"),
+        [
+            ("genesis", "GEN"),
+            ("exodus", "EXO"),
+            ("1_samuel", "1SA"),
+            ("song_of_solomon", "SNG"),
+            ("matthew", "MAT"),
+            ("revelation", "REV"),
+        ],
+    )
     def test_reverse_mapping(self, book_code, expected):
         """Test reverse mapping from book_code to USFM."""
         assert book_code_to_usfm_code(book_code) == expected
@@ -128,12 +138,15 @@ class TestBookCodeToUSFM:
 class TestBookNameToBookCode:
     """Test book_name_to_book_code function."""
 
-    @pytest.mark.parametrize("book_name,expected", [
-        ("Genesis", "genesis"),
-        ("1 Samuel", "1_samuel"),
-        ("Song of Solomon", "song_of_solomon"),
-        ("Matthew", "matthew"),
-    ])
+    @pytest.mark.parametrize(
+        ("book_name", "expected"),
+        [
+            ("Genesis", "genesis"),
+            ("1 Samuel", "1_samuel"),
+            ("Song of Solomon", "song_of_solomon"),
+            ("Matthew", "matthew"),
+        ],
+    )
     def test_name_to_code(self, book_name, expected):
         """Test conversion from display name to book code."""
         assert book_name_to_book_code(book_name) == expected

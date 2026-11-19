@@ -101,6 +101,5 @@ async def _debounced_rebuild(language_code: str) -> None:
         raise
     except Exception as e:
         logger.warning(
-            f"phrase_index debounced rebuild failed for '{language_code}' "
-            f"(non-fatal): {e}"
+            f"phrase_index debounced rebuild failed for '{language_code}' (non-fatal): {e}"
         )

@@ -15,13 +15,13 @@ from pathlib import Path
 
 import pytest
 
-from db_connector.settings import MongoDBSettings
 from db_connector.connection import MongoDBConnector
-
+from db_connector.settings import MongoDBSettings
 
 # =============================================================================
 # SETTINGS LOADING TESTS
 # =============================================================================
+
 
 class TestSettingsLoading:
     """Test credential loading from ~/.nlm/mongodb_credentials.env."""
@@ -34,7 +34,7 @@ class TestSettingsLoading:
         nlm_dir.mkdir()
         (nlm_dir / "mongodb_credentials.env").write_text(
             'MONGODB_CONNECTION_STRING="mongodb://localhost:27017"',
-            encoding='utf-8',
+            encoding="utf-8",
         )
         settings = MongoDBSettings.create_from_credentials()
         assert settings is not None
@@ -52,7 +52,7 @@ class TestSettingsLoading:
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
         nlm_dir = tmp_path / ".nlm"
         nlm_dir.mkdir()
-        (nlm_dir / "mongodb_credentials.env").write_text("DATABASE_NAME=foo\n", encoding='utf-8')
+        (nlm_dir / "mongodb_credentials.env").write_text("DATABASE_NAME=foo\n", encoding="utf-8")
         with pytest.raises(ValueError):
             MongoDBSettings.create_from_credentials()
 
@@ -64,7 +64,7 @@ class TestSettingsLoading:
         nlm_dir.mkdir()
         (nlm_dir / "mongodb_credentials.env").write_text(
             'MONGODB_CONNECTION_STRING="mongodb://localhost:27017"\n',
-            encoding='utf-8',
+            encoding="utf-8",
         )
         settings = MongoDBSettings.create_from_credentials()
         assert settings.database_name == "nlm_translator"
@@ -76,7 +76,7 @@ class TestSettingsLoading:
         nlm_dir.mkdir()
         (nlm_dir / "mongodb_credentials.env").write_text(
             'MONGODB_CONNECTION_STRING="mongodb://localhost:27017"\nDATABASE_NAME=foo\n',
-            encoding='utf-8',
+            encoding="utf-8",
         )
         settings = MongoDBSettings.create_from_credentials()
         assert settings.database_name == "foo"
@@ -94,13 +94,15 @@ class TestSettingsLoading:
             "\n"
             "# Another comment\n"
         )
-        (nlm_dir / "mongodb_credentials.env").write_text(content, encoding='utf-8')
+        (nlm_dir / "mongodb_credentials.env").write_text(content, encoding="utf-8")
         settings = MongoDBSettings.create_from_credentials()
         assert settings.mongodb_connection_string == "mongodb://localhost:27017"
+
 
 # =============================================================================
 # CONNECTION ESTABLISHMENT TESTS
 # =============================================================================
+
 
 class TestConnectionEstablishment:
     """Test MongoDB connection initial state (no live DB required)."""
@@ -114,6 +116,7 @@ class TestConnectionEstablishment:
 # =============================================================================
 # ERROR HANDLING TESTS
 # =============================================================================
+
 
 class TestErrorHandling:
     """Test error conditions that don't require a live database."""
@@ -135,15 +138,9 @@ class TestErrorHandling:
     def test_invalid_connection_string_validation(self):
         """Invalid connection string format should be rejected by settings."""
         with pytest.raises(ValueError):
-            MongoDBSettings(
-                mongodb_connection_string="not-a-valid-uri",
-                database_name="test_db"
-            )
+            MongoDBSettings(mongodb_connection_string="not-a-valid-uri", database_name="test_db")
 
     def test_empty_database_name_validation(self):
         """Empty database name should be rejected by settings."""
         with pytest.raises(ValueError):
-            MongoDBSettings(
-                mongodb_connection_string="mongodb://localhost:27017",
-                database_name=""
-            )
+            MongoDBSettings(mongodb_connection_string="mongodb://localhost:27017", database_name="")

@@ -10,7 +10,7 @@ Provides:
 
 import json
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -158,8 +158,7 @@ def validate_filename(filename: str) -> str:
     basename = Path(filename).name
 
     # Remove .json extension for validation, add back later
-    if basename.endswith(".json"):
-        basename = basename[:-5]
+    basename = basename.removesuffix(".json")
 
     # Reject empty or whitespace-only
     if not basename or not basename.strip():
@@ -204,7 +203,7 @@ def save_result_to_file(
 
     # Generate or validate filename
     if filename is None:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
         validated_filename = f"{prefix}_{timestamp}.json"
     else:
         validated_filename = validate_filename(filename)
@@ -220,13 +219,13 @@ def save_result_to_file(
 
     # Write file
     try:
-        filepath.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')
+        filepath.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     except OSError as e:
         raise ToolError(
             "write_error",
             f"Failed to write file: {e}",
             {"filepath": str(filepath), "error": str(e)},
-        )
+        ) from e
 
     return {
         "saved_to": str(filepath.resolve()),

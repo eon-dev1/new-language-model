@@ -5,8 +5,6 @@ TDD Step 1: These tests are written BEFORE the implementation.
 Run with: pytest tests/unit/schema_enforcer/test_schema_definition.py -v
 """
 
-import pytest
-
 
 class TestExpectedCollections:
     """Tests for EXPECTED_COLLECTIONS schema definition"""
@@ -34,9 +32,9 @@ class TestExpectedCollections:
 
         for name, schema in EXPECTED_COLLECTIONS.items():
             assert "required_fields" in schema, f"{name} missing required_fields"
-            assert isinstance(
-                schema["required_fields"], dict
-            ), f"{name} required_fields should be dict"
+            assert isinstance(schema["required_fields"], dict), (
+                f"{name} required_fields should be dict"
+            )
 
     def test_all_collections_have_indexes(self):
         """Every collection defines at least one index"""

@@ -13,18 +13,19 @@ Fixture Dependency Graph:
     async_client (async, httpx client with app + db override)
 """
 
+from collections.abc import AsyncGenerator
+
 import pytest
 import pytest_asyncio
-from httpx import AsyncClient, ASGITransport
-from typing import AsyncGenerator
+from httpx import ASGITransport, AsyncClient
 
-from main import app
-from db_connector.settings import MongoDBSettings
 from db_connector.connection import MongoDBConnector
+from db_connector.settings import MongoDBSettings
+from main import app
 from routes.dependencies import get_db
 
-
 # === SETTINGS FIXTURES ===
+
 
 @pytest.fixture(scope="module")
 def mongodb_settings():
@@ -34,8 +35,9 @@ def mongodb_settings():
 
 # === DATABASE FIXTURES ===
 
+
 @pytest_asyncio.fixture
-async def connected_db(mongodb_settings) -> AsyncGenerator[MongoDBConnector, None]:
+async def connected_db(mongodb_settings) -> AsyncGenerator[MongoDBConnector]:
     """
     Provide a connected MongoDBConnector with automatic cleanup.
 
@@ -49,8 +51,9 @@ async def connected_db(mongodb_settings) -> AsyncGenerator[MongoDBConnector, Non
 
 # === CLIENT FIXTURES ===
 
+
 @pytest_asyncio.fixture
-async def async_client(connected_db) -> AsyncGenerator[AsyncClient, None]:
+async def async_client(connected_db) -> AsyncGenerator[AsyncClient]:
     """
     Provide an async HTTP client for testing FastAPI routes.
 
@@ -76,14 +79,16 @@ async def async_client(connected_db) -> AsyncGenerator[AsyncClient, None]:
 
 # === CLEANUP FIXTURES ===
 
+
 @pytest_asyncio.fixture
-async def clean_test_language(connected_db) -> AsyncGenerator[str, None]:
+async def clean_test_language(connected_db) -> AsyncGenerator[str]:
     """
     Provide a unique test language code and clean up after test.
 
     Removes any documents created during the test from all collections.
     """
     import uuid
+
     test_language = f"test_lang_{uuid.uuid4().hex[:8]}"
 
     yield test_language

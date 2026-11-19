@@ -20,9 +20,7 @@ FieldType = type | str  # str for special types like "datetime"
 EXPECTED_COLLECTIONS: dict[str, dict[str, Any]] = {
     "languages": {
         "required": True,
-        "indexes": [
-            {"keys": [("language_code", 1)], "unique": True, "name": "language_code_1"}
-        ],
+        "indexes": [{"keys": [("language_code", 1)], "unique": True, "name": "language_code_1"}],
         "required_fields": {
             "language_name": str,
             "language_code": str,

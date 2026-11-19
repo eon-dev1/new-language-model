@@ -9,8 +9,9 @@ MockDB gap: the shared phrase_index/conftest.py MockDB has no `aggregate` or
 lifting the shared MockDB up.
 """
 
-import pytest
 from unittest.mock import MagicMock
+
+import pytest
 
 from utils.usfm_parser.usfm_importer import sync_bible_books_from_texts
 

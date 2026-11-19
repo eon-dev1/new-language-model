@@ -19,9 +19,7 @@ class TestDictionaryEmptyStateGET:
 
     @pytest.mark.asyncio
     async def test_get_entries_returns_empty_list_when_no_documents(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         GET should return empty list, not 404, when no dictionary exists.
@@ -36,7 +34,9 @@ class TestDictionaryEmptyStateGET:
         response = await async_client.get(f"/api/dictionary/{clean_test_language}/entries")
 
         # Should NOT return 404
-        assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
 
         data = response.json()
         assert data["language_code"] == clean_test_language
@@ -49,9 +49,7 @@ class TestDictionaryEmptyStatePOST:
 
     @pytest.mark.asyncio
     async def test_post_entry_creates_dictionary_document_if_missing(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         POST should create dictionary document when none exists (upsert pattern).
@@ -63,17 +61,18 @@ class TestDictionaryEmptyStatePOST:
             "word": "testword",
             "definition": "A word used for testing purposes",
             "part_of_speech": "noun",
-            "examples": ["This is a testword example."]
+            "examples": ["This is a testword example."],
         }
 
         response = await async_client.post(
-            f"/api/dictionary/{clean_test_language}/entries",
-            json=entry_data
+            f"/api/dictionary/{clean_test_language}/entries", json=entry_data
         )
 
         # Should NOT return 404
         assert response.status_code != 404, f"POST should not return 404: {response.text}"
-        assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
 
         data = response.json()
         assert data["success"] is True
@@ -82,9 +81,7 @@ class TestDictionaryEmptyStatePOST:
 
     @pytest.mark.asyncio
     async def test_post_entry_first_entry_succeeds(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         Creating first entry in empty dictionary should succeed end-to-end.
@@ -96,12 +93,11 @@ class TestDictionaryEmptyStatePOST:
             "word": "firstword",
             "definition": "The very first word in the dictionary",
             "part_of_speech": "noun",
-            "examples": []
+            "examples": [],
         }
 
         post_response = await async_client.post(
-            f"/api/dictionary/{clean_test_language}/entries",
-            json=entry_data
+            f"/api/dictionary/{clean_test_language}/entries", json=entry_data
         )
 
         assert post_response.status_code == 200, f"POST failed: {post_response.text}"
@@ -118,9 +114,7 @@ class TestDictionaryEmptyStatePOST:
 
     @pytest.mark.asyncio
     async def test_post_multiple_entries_from_empty_state(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         Should be able to add multiple entries starting from empty state.
@@ -133,8 +127,7 @@ class TestDictionaryEmptyStatePOST:
 
         for entry in words:
             response = await async_client.post(
-                f"/api/dictionary/{clean_test_language}/entries",
-                json=entry
+                f"/api/dictionary/{clean_test_language}/entries", json=entry
             )
             assert response.status_code == 200, f"Failed to add {entry['word']}: {response.text}"
 

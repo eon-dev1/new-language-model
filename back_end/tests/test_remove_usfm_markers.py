@@ -1,7 +1,6 @@
 # tests/test_remove_usfm_markers.py
 """Tests for USFM marker removal functionality."""
 
-import pytest
 from utils.usfm_parser.remove_usfm_markers import remove_usfm_markers
 
 
@@ -24,7 +23,7 @@ class TestStrongsNumberRemoval:
         assert "G0026" not in result
 
     def test_nested_word_markers(self):
-        """Handle nested \+w markers."""
+        r"""Handle nested \+w markers."""
         text = r'\+w In|strong="G1722"\+w* test'
         result = remove_usfm_markers(text)
         assert "In" in result
@@ -36,7 +35,7 @@ class TestFootnoteRemoval:
 
     def test_simple_footnote_removed(self):
         """Footnotes should be completely removed."""
-        text = r'text before \f + \ft footnote content\f* text after'
+        text = r"text before \f + \ft footnote content\f* text after"
         result = remove_usfm_markers(text)
         assert "footnote content" not in result
         assert "text before" in result
@@ -44,7 +43,7 @@ class TestFootnoteRemoval:
 
     def test_multiple_footnotes(self):
         """Multiple footnotes should all be removed."""
-        text = r'word1 \f + note1\f* word2 \f + note2\f* word3'
+        text = r"word1 \f + note1\f* word2 \f + note2\f* word3"
         result = remove_usfm_markers(text)
         assert "note1" not in result
         assert "note2" not in result
@@ -55,7 +54,7 @@ class TestCrossReferenceRemoval:
 
     def test_cross_reference_removed(self):
         """Cross-references should be completely removed."""
-        text = r'verse text \x + \xo 1:1 \xt Gen 1:1\x* more text'
+        text = r"verse text \x + \xo 1:1 \xt Gen 1:1\x* more text"
         result = remove_usfm_markers(text)
         assert "Gen 1:1" not in result
         assert "verse text" in result
@@ -76,20 +75,20 @@ class TestFormattingPreservation:
     """Test that formatting markers preserve their content."""
 
     def test_italic_text_preserved(self):
-        """Text inside \it markers should be kept."""
-        text = r'\it emphasized text\it*'
+        r"""Text inside \it markers should be kept."""
+        text = r"\it emphasized text\it*"
         result = remove_usfm_markers(text)
         assert "emphasized text" in result
 
     def test_bold_text_preserved(self):
         """Text inside \bd markers should be kept."""
-        text = r'\bd bold text\bd*'
+        text = r"\bd bold text\bd*"
         result = remove_usfm_markers(text)
         assert "bold text" in result
 
     def test_small_caps_preserved(self):
-        """Text inside \sc markers should be kept."""
-        text = r'\sc LORD\sc*'
+        r"""Text inside \sc markers should be kept."""
+        text = r"\sc LORD\sc*"
         result = remove_usfm_markers(text)
         assert "LORD" in result
 
@@ -99,13 +98,13 @@ class TestVerseMarkerRemoval:
 
     def test_verse_marker_removed(self):
         """Verse markers and numbers should be removed."""
-        text = r'\v 1 In the beginning'
+        text = r"\v 1 In the beginning"
         result = remove_usfm_markers(text)
         assert result == "In the beginning"
 
     def test_verse_with_range_removed(self):
         """Verse ranges should be handled."""
-        text = r'\v 2-3 Combined verses'
+        text = r"\v 2-3 Combined verses"
         result = remove_usfm_markers(text)
         # The marker and number should be removed
         assert "Combined verses" in result
@@ -142,7 +141,7 @@ class TestEdgeCases:
 
     def test_only_markers(self):
         """Text with only markers that get removed."""
-        text = r'\f + footnote only\f*'
+        text = r"\f + footnote only\f*"
         result = remove_usfm_markers(text)
         assert result == ""
 
@@ -184,8 +183,8 @@ class TestRealWorldExamples:
         """Test text with multiple marker types."""
         text = (
             r'\v 1 \w In|strong="H1"\w* the '
-            r'\it beginning\it* '
-            r'\f + footnote\f* '
+            r"\it beginning\it* "
+            r"\f + footnote\f* "
             r'\w God|strong="H2"\w*'
         )
         result = remove_usfm_markers(text)

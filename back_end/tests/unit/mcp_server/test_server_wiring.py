@@ -5,9 +5,6 @@ TDD: These tests verify the MCP server setup and tool registration.
 Run with: pytest tests/unit/mcp_server/test_server_wiring.py -v
 """
 
-import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
-
 
 class TestServerSetup:
     """Tests for MCP server initialization"""

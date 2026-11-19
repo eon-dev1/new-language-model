@@ -6,8 +6,6 @@ Maps standard USFM book identifiers (e.g., GEN, MAT) to the internal
 MongoDB book_code format (e.g., genesis, matthew) used in the NLM database.
 """
 
-from typing import Optional
-
 # USFM 3-letter codes to MongoDB book_code mapping
 # Format: USFM_CODE -> (book_code, display_name)
 USFM_BOOK_DATA = {
@@ -95,7 +93,7 @@ _NT_START = list(USFM_BOOK_DATA.keys()).index("MAT")
 OT_BOOK_CODES = [book_code for book_code, _ in list(USFM_BOOK_DATA.values())[:_NT_START]]
 
 
-def usfm_code_to_book_code(usfm_code: str) -> Optional[str]:
+def usfm_code_to_book_code(usfm_code: str) -> str | None:
     """
     Convert USFM 3-letter code to MongoDB book_code.
 
@@ -108,7 +106,7 @@ def usfm_code_to_book_code(usfm_code: str) -> Optional[str]:
     return USFM_TO_BOOK_CODE.get(usfm_code.upper())
 
 
-def usfm_code_to_book_name(usfm_code: str) -> Optional[str]:
+def usfm_code_to_book_name(usfm_code: str) -> str | None:
     """
     Convert USFM 3-letter code to display book name.
 
@@ -121,7 +119,7 @@ def usfm_code_to_book_name(usfm_code: str) -> Optional[str]:
     return USFM_TO_BOOK_NAME.get(usfm_code.upper())
 
 
-def book_code_to_usfm_code(book_code: str) -> Optional[str]:
+def book_code_to_usfm_code(book_code: str) -> str | None:
     """
     Convert MongoDB book_code to USFM 3-letter code.
 
@@ -134,7 +132,7 @@ def book_code_to_usfm_code(book_code: str) -> Optional[str]:
     return BOOK_CODE_TO_USFM.get(book_code.lower())
 
 
-def book_name_to_book_code(book_name: str) -> Optional[str]:
+def book_name_to_book_code(book_name: str) -> str | None:
     """
     Convert display book name to MongoDB book_code.
 

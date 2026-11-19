@@ -13,16 +13,17 @@ asyncio_mode = auto is set in pytest.ini — no @pytest.mark.asyncio needed.
 """
 
 import re
-import pytest
 from unittest.mock import MagicMock
+
+import pytest
 from fastapi.testclient import TestClient
 
+from constants import Collection
 from main import app
 from routes.bible_reader import search_bible_verses
-from constants import Collection
-
 
 # ─── Async cursor helper ──────────────────────────────────────────────────────
+
 
 async def async_iter(docs):
     """
@@ -37,6 +38,7 @@ async def async_iter(docs):
 
 
 # ─── Fixtures ─────────────────────────────────────────────────────────────────
+
 
 @pytest.fixture
 def mock_collection():
@@ -69,10 +71,12 @@ def make_find_side_effect(english_docs, target_docs):
     silently. Using side_effect as a callable returns a fresh generator on
     every call. Keyed on language_code to distinguish the two queries.
     """
+
     def _side_effect(query, **kwargs):
         if query.get("language_code") == "english":
             return async_iter(list(english_docs))
         return async_iter(list(target_docs))
+
     return _side_effect
 
 
@@ -85,6 +89,7 @@ client = TestClient(app, base_url="http://localhost")
 
 # ─── Tests 1-3, 5-7: handler-direct ──────────────────────────────────────────
 
+
 async def test_verse_matching_both_languages_deduplicated(mock_db, mock_collection):
     """
     A verse whose text matches in both English and the target language
@@ -94,12 +99,16 @@ async def test_verse_matching_both_languages_deduplicated(mock_db, mock_collecti
     (english_results + target_results) would return the same verse twice.
     """
     english_doc = {
-        "book_code": "genesis", "chapter": 1, "verse": 1,
-        "english_text": "In the beginning God created light."
+        "book_code": "genesis",
+        "chapter": 1,
+        "verse": 1,
+        "english_text": "In the beginning God created light.",
     }
     target_doc = {
-        "book_code": "genesis", "chapter": 1, "verse": 1,
-        "translated_text": "Kope translation mentioning light."
+        "book_code": "genesis",
+        "chapter": 1,
+        "verse": 1,
+        "translated_text": "Kope translation mentioning light.",
     }
     mock_collection.find.side_effect = make_find_side_effect([english_doc], [target_doc])
 
@@ -194,8 +203,10 @@ async def test_english_only_match_has_no_translated_text(mock_db, mock_collectio
     translation coverage.
     """
     english_doc = {
-        "book_code": "genesis", "chapter": 1, "verse": 1,
-        "english_text": "In the beginning God created the heavens."
+        "book_code": "genesis",
+        "chapter": 1,
+        "verse": 1,
+        "english_text": "In the beginning God created the heavens.",
     }
     mock_collection.find.side_effect = make_find_side_effect([english_doc], [])
 
@@ -207,6 +218,7 @@ async def test_english_only_match_has_no_translated_text(mock_db, mock_collectio
 
 
 # ─── Test 4: TestClient (validation before handler) ───────────────────────────
+
 
 def test_single_character_query_rejected():
     """

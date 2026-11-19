@@ -8,12 +8,11 @@ and upsert support.
 
 import asyncio
 import logging
-from pathlib import Path
-from datetime import datetime, timezone
 from dataclasses import dataclass, field
-from typing import List, Optional
+from datetime import UTC, datetime
+from pathlib import Path
 
-from .usfm_parser import parse_usfm_file, parse_usfm_directory, ParsedVerse, ParseResult
+from .usfm_parser import ParsedVerse, parse_usfm_file
 
 logger = logging.getLogger(__name__)
 
@@ -25,10 +24,11 @@ BIBLE_BOOKS_COLLECTION = "bible_books"
 @dataclass
 class ImportResult:
     """Result of MongoDB import operation."""
+
     verses_imported: int = 0
     verses_updated: int = 0
     books_processed: int = 0
-    errors: List[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
 
     @property
     def total_processed(self) -> int:
@@ -42,8 +42,8 @@ class ImportResult:
 def _verse_to_document(
     verse: ParsedVerse,
     language_code: str,
-    language_name: str = None,
-    human_verified: bool = False
+    language_name: str | None = None,
+    human_verified: bool = False,
 ) -> dict:
     """
     Convert a ParsedVerse to a MongoDB document.
@@ -56,35 +56,33 @@ def _verse_to_document(
     Returns:
         Dictionary suitable for MongoDB insert/update
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     # For English (base language), text goes to english_text
     # For other languages, it could go to translated_text
     is_english = language_code.lower() == "english"
 
-    doc = {
+    return {
         "language_code": language_code,
-        "language_name": language_name if language_name else language_code,
+        "language_name": language_name or language_code,
         "book_code": verse.book_code,
         "chapter": verse.chapter,
         "verse": verse.verse,
         "english_text": verse.clean_text if is_english else "",
         "translated_text": "" if is_english else verse.clean_text,
-        "footnotes": verse.footnotes if verse.footnotes else [],
+        "footnotes": verse.footnotes or [],
         "human_verified": human_verified,
         "updated_at": now,
     }
-
-    return doc
 
 
 async def import_usfm_to_mongodb(
     filepath: Path | str,
     language_code: str = "english",
-    language_name: str = None,
+    language_name: str | None = None,
     batch_size: int = 500,
-    connector = None,
-    human_verified: bool = False
+    connector=None,
+    human_verified: bool = False,
 ) -> ImportResult:
     """
     Import a single USFM file into MongoDB.
@@ -130,11 +128,13 @@ async def import_usfm_to_mongodb(
 
         # Process in batches
         for i in range(0, len(parse_result.verses), batch_size):
-            batch = parse_result.verses[i:i + batch_size]
+            batch = parse_result.verses[i : i + batch_size]
             operations = []
 
             for verse in batch:
-                doc = _verse_to_document(verse, language_code, language_name, human_verified=human_verified)
+                doc = _verse_to_document(
+                    verse, language_code, language_name, human_verified=human_verified
+                )
 
                 # Use upsert to handle existing documents
                 filter_doc = {
@@ -147,20 +147,16 @@ async def import_usfm_to_mongodb(
                 # Build update operation
                 update_doc = {
                     "$set": doc,
-                    "$setOnInsert": {"created_at": datetime.now(timezone.utc)}
+                    "$setOnInsert": {"created_at": datetime.now(UTC)},
                 }
 
-                operations.append({
-                    "filter": filter_doc,
-                    "update": update_doc,
-                    "upsert": True
-                })
+                operations.append({"filter": filter_doc, "update": update_doc, "upsert": True})
 
             # Execute batch with bulk_write using UpdateOne
             from pymongo import UpdateOne
+
             bulk_operations = [
-                UpdateOne(op["filter"], op["update"], upsert=op["upsert"])
-                for op in operations
+                UpdateOne(op["filter"], op["update"], upsert=op["upsert"]) for op in operations
             ]
 
             bulk_result = await collection.bulk_write(bulk_operations, ordered=False)
@@ -168,9 +164,13 @@ async def import_usfm_to_mongodb(
             result.verses_imported += bulk_result.upserted_count
             result.verses_updated += bulk_result.modified_count
 
-            logger.debug(f"Batch {i//batch_size + 1}: {bulk_result.upserted_count} inserted, {bulk_result.modified_count} updated")
+            logger.debug(
+                f"Batch {i // batch_size + 1}: {bulk_result.upserted_count} inserted, {bulk_result.modified_count} updated"
+            )
 
-        logger.info(f"Import complete: {result.verses_imported} inserted, {result.verses_updated} updated")
+        logger.info(
+            f"Import complete: {result.verses_imported} inserted, {result.verses_updated} updated"
+        )
 
     except Exception as e:
         error_msg = f"MongoDB import error: {e}"
@@ -186,10 +186,10 @@ async def import_usfm_to_mongodb(
 async def import_usfm_directory_to_mongodb(
     dirpath: Path | str,
     language_code: str = "english",
-    language_name: str = None,
+    language_name: str | None = None,
     batch_size: int = 500,
-    pattern: str = None,
-    human_verified: bool = False
+    pattern: str | None = None,
+    human_verified: bool = False,
 ) -> ImportResult:
     """
     Import all USFM files from a directory into MongoDB.
@@ -247,7 +247,7 @@ async def import_usfm_directory_to_mongodb(
                 language_name=language_name,
                 batch_size=batch_size,
                 connector=connector,
-                human_verified=human_verified
+                human_verified=human_verified,
             )
 
             result.verses_imported += file_result.verses_imported
@@ -255,8 +255,10 @@ async def import_usfm_directory_to_mongodb(
             result.books_processed += file_result.books_processed
             result.errors.extend(file_result.errors)
 
-        logger.info(f"Directory import complete: {result.books_processed} books, "
-                   f"{result.verses_imported} inserted, {result.verses_updated} updated")
+        logger.info(
+            f"Directory import complete: {result.books_processed} books, "
+            f"{result.verses_imported} inserted, {result.verses_updated} updated"
+        )
 
     except Exception as e:
         error_msg = f"Directory import error: {e}"
@@ -268,10 +270,7 @@ async def import_usfm_directory_to_mongodb(
     return result
 
 
-async def sync_bible_books_from_texts(
-    language_code: str,
-    connector=None
-) -> int:
+async def sync_bible_books_from_texts(language_code: str, connector=None) -> int:
     """
     Create or update bible_books entries from bible_texts data.
 
@@ -283,7 +282,9 @@ async def sync_bible_books_from_texts(
     """
     from db_connector.connection import MongoDBConnector
     from utils.usfm_parser.usfm_book_codes import (
-        USFM_BOOK_DATA, BOOK_CODE_TO_USFM, get_all_book_codes
+        BOOK_CODE_TO_USFM,
+        USFM_BOOK_DATA,
+        get_all_book_codes,
     )
 
     manage_connection = connector is None
@@ -300,15 +301,21 @@ async def sync_bible_books_from_texts(
 
         pipeline = [
             {"$match": {"language_code": language_code}},
-            {"$group": {
-                "_id": {"book_code": "$book_code", "chapter": "$chapter"},
-                "verse_count": {"$sum": 1}
-            }},
-            {"$group": {
-                "_id": "$_id.book_code",
-                "chapters": {"$push": {"chapter": "$_id.chapter", "verse_count": "$verse_count"}},
-                "total_verses": {"$sum": "$verse_count"}
-            }}
+            {
+                "$group": {
+                    "_id": {"book_code": "$book_code", "chapter": "$chapter"},
+                    "verse_count": {"$sum": 1},
+                }
+            },
+            {
+                "$group": {
+                    "_id": "$_id.book_code",
+                    "chapters": {
+                        "$push": {"chapter": "$_id.chapter", "verse_count": "$verse_count"}
+                    },
+                    "total_verses": {"$sum": "$verse_count"},
+                }
+            },
         ]
 
         canonical_order_list = get_all_book_codes()
@@ -341,15 +348,15 @@ async def sync_bible_books_from_texts(
                         "translation_status": "imported",
                         "metadata.testament": testament,
                         "metadata.canonical_order": canonical_pos,
-                        "updated_at": datetime.now(timezone.utc)
+                        "updated_at": datetime.now(UTC),
                     },
                     "$setOnInsert": {
                         "language_code": language_code,
                         "book_code": book_code,
-                        "created_at": datetime.now(timezone.utc)
-                    }
+                        "created_at": datetime.now(UTC),
+                    },
                 },
-                upsert=True
+                upsert=True,
             )
             books_synced += 1
 
@@ -367,10 +374,7 @@ async def sync_bible_books_from_texts(
 if __name__ == "__main__":
     import sys
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format='%(asctime)s - %(levelname)s - %(message)s'
-    )
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
     async def main():
         if len(sys.argv) < 2:
@@ -383,17 +387,18 @@ if __name__ == "__main__":
         path = Path(sys.argv[1])
         language_code = sys.argv[2] if len(sys.argv) > 2 else "english"
 
-        print(f"Importing USFM data to MongoDB")
+        print("Importing USFM data to MongoDB")
         print(f"  Path: {path}")
         print(f"  Language: {language_code}")
         print("-" * 50)
 
-        if path.is_file():
+        # One-shot CLI: nothing else shares the event loop, so the stat calls are harmless.
+        if path.is_file():  # noqa: ASYNC240
             result = await import_usfm_to_mongodb(
                 path,
                 language_code=language_code,
             )
-        elif path.is_dir():
+        elif path.is_dir():  # noqa: ASYNC240
             result = await import_usfm_directory_to_mongodb(
                 path,
                 language_code=language_code,
@@ -402,7 +407,7 @@ if __name__ == "__main__":
             print(f"Path not found: {path}")
             sys.exit(1)
 
-        print(f"\nImport Results:")
+        print("\nImport Results:")
         print(f"  Books processed: {result.books_processed}")
         print(f"  Verses inserted: {result.verses_imported}")
         print(f"  Verses updated: {result.verses_updated}")

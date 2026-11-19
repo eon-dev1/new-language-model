@@ -34,23 +34,30 @@ def _mock_client_succeeding():
 
 # ─── R3 — loopback() classification (E13: literal "localhost" must qualify) ──
 
+
 class TestLoopback:
-    @pytest.mark.parametrize("uri", [
-        "mongodb://localhost:27019/",
-        "mongodb://127.0.0.1:27019/",
-        "mongodb://127.5.5.5:27019/",
-        "mongodb://[::1]:27019/",
-        "mongodb://nlm_app:pw@localhost:27019/?authSource=admin",
-    ])
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "mongodb://localhost:27019/",
+            "mongodb://127.0.0.1:27019/",
+            "mongodb://127.5.5.5:27019/",
+            "mongodb://[::1]:27019/",
+            "mongodb://nlm_app:pw@localhost:27019/?authSource=admin",
+        ],
+    )
     def test_loopback_hosts(self, uri):
         assert loopback(uri) is True
 
-    @pytest.mark.parametrize("uri", [
-        "mongodb://example.com:27019/",
-        "mongodb://10.0.0.5:27019/",
-        "mongodb://192.168.1.10:27019/",
-        "mongodb+srv://cluster0.mongodb.net/",
-    ])
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "mongodb://example.com:27019/",
+            "mongodb://10.0.0.5:27019/",
+            "mongodb://192.168.1.10:27019/",
+            "mongodb+srv://cluster0.mongodb.net/",
+        ],
+    )
     def test_non_loopback_hosts(self, uri):
         assert loopback(uri) is False
 
@@ -59,6 +66,7 @@ class TestLoopback:
 
 
 # ─── R2 — the four probe arms ────────────────────────────────────────────────
+
 
 class TestProbeArms:
     @pytest.mark.parametrize("code", [13, 18])
@@ -75,10 +83,13 @@ class TestProbeArms:
                 verify_auth_enforced(_settings("mongodb://127.0.0.1:27019/"))
         client.close.assert_called_once()
 
-    @pytest.mark.parametrize("exc", [
-        ConnectionFailure("down"),
-        ServerSelectionTimeoutError("no server"),
-    ])
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            ConnectionFailure("down"),
+            ServerSelectionTimeoutError("no server"),
+        ],
+    )
     def test_mongod_down_is_inconclusive_and_propagates(self, exc):
         client = _mock_client_raising(exc)
         with patch.object(auth_probe, "MongoClient", return_value=client):
@@ -98,6 +109,7 @@ class TestProbeArms:
 
 
 # ─── Loopback-only: off-loopback skips the probe entirely ────────────────────
+
 
 class TestLoopbackSkip:
     def test_non_loopback_skips_without_connecting(self):

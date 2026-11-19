@@ -64,10 +64,12 @@ async def run(apply: bool) -> int:
     # Pass 2: rebuild orphaned bible_books docs (no matching bible_texts rows)
     # still sitting in the legacy {chapter_number, verses} shape.
     texts_language_codes = list(language_codes)
-    orphan_cursor = bible_books.find({
-        "language_code": {"$nin": texts_language_codes},
-        "chapters.0.chapter_number": {"$exists": True},
-    })
+    orphan_cursor = bible_books.find(
+        {
+            "language_code": {"$nin": texts_language_codes},
+            "chapters.0.chapter_number": {"$exists": True},
+        }
+    )
 
     async for doc in orphan_cursor:
         lc = doc.get("language_code", "?")
@@ -86,11 +88,13 @@ async def run(apply: bool) -> int:
             chapters = [{"chapter": ch, "verse_count": vc} for ch, vc in canonical]
             await bible_books.update_one(
                 {"_id": doc["_id"]},
-                {"$set": {
-                    "chapters": chapters,
-                    "total_chapters": len(chapters),
-                    "total_verses": sum(vc for _, vc in canonical),
-                }},
+                {
+                    "$set": {
+                        "chapters": chapters,
+                        "total_chapters": len(chapters),
+                        "total_verses": sum(vc for _, vc in canonical),
+                    }
+                },
             )
             docs_written += 1
         else:
@@ -99,7 +103,9 @@ async def run(apply: bool) -> int:
     mode = "APPLIED" if apply else "DRY RUN"
     logger.info(
         "%s: %d languages scanned, %d bible_books docs written",
-        mode, len(language_codes), docs_written,
+        mode,
+        len(language_codes),
+        docs_written,
     )
 
     return docs_written
@@ -108,8 +114,11 @@ async def run(apply: bool) -> int:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--apply", action="store_true",
-                        help="Write changes. Without this flag, runs in dry-run mode.")
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write changes. Without this flag, runs in dry-run mode.",
+    )
     args = parser.parse_args()
     asyncio.run(run(apply=args.apply))
 

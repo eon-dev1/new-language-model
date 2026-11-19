@@ -94,7 +94,10 @@ async def get_phrase_context(
                 f"language_code length exceeds max {MAX_LANGUAGE_CODE_LEN}",
                 {"len": len(language_code), "max": MAX_LANGUAGE_CODE_LEN},
             )
-        if location_text_language is not None and len(location_text_language) > MAX_LANGUAGE_CODE_LEN:
+        if (
+            location_text_language is not None
+            and len(location_text_language) > MAX_LANGUAGE_CODE_LEN
+        ):
             raise ToolError(
                 "invalid_input",
                 f"location_text_language length exceeds max {MAX_LANGUAGE_CODE_LEN}",
@@ -105,7 +108,9 @@ async def get_phrase_context(
         # silently produce a no-op exclusion (no stored location matches
         # the partial tuple), masking caller intent.
         self_ref_parts = (book_code, chapter, verse)
-        if any(p is not None for p in self_ref_parts) and not all(p is not None for p in self_ref_parts):
+        if any(p is not None for p in self_ref_parts) and not all(
+            p is not None for p in self_ref_parts
+        ):
             raise ToolError(
                 "invalid_input",
                 "self-ref requires all of book_code, chapter, verse, or none of them",
@@ -144,7 +149,7 @@ async def get_phrase_context(
         seen: set[str] = set()
         unique_4grams: list[str] = []
         for i in range(len(tokens) - N_PHRASE + 1):
-            phrase = " ".join(tokens[i:i + N_PHRASE])
+            phrase = " ".join(tokens[i : i + N_PHRASE])
             if phrase not in seen:
                 seen.add(phrase)
                 unique_4grams.append(phrase)
@@ -167,15 +172,15 @@ async def get_phrase_context(
         # One batched phrase_index query. Misses (non-recurring phrases) just
         # don't come back. min_word_df filter piggy-backs on the same query.
         phrase_col = db.get_collection(Collection.PHRASE_INDEX)
-        phrase_cursor = phrase_col.find({
-            "language_code": language_code,
-            "phrase": {"$in": unique_4grams},
-            "min_word_df": {"$lte": min_word_df_max},
-        })
+        phrase_cursor = phrase_col.find(
+            {
+                "language_code": language_code,
+                "phrase": {"$in": unique_4grams},
+                "min_word_df": {"$lte": min_word_df_max},
+            }
+        )
 
-        phrase_docs: list[dict[str, Any]] = []
-        async for doc in phrase_cursor:
-            phrase_docs.append(doc)
+        phrase_docs: list[dict[str, Any]] = [doc async for doc in phrase_cursor]
 
         if not phrase_docs:
             return {
@@ -219,8 +224,7 @@ async def get_phrase_context(
         if candidate_refs:
             bible_texts = db.get_collection(Collection.BIBLE_TEXTS)
             or_clauses = [
-                {"book_code": ref[0], "chapter": ref[1], "verse": ref[2]}
-                for ref in candidate_refs
+                {"book_code": ref[0], "chapter": ref[1], "verse": ref[2]} for ref in candidate_refs
             ]
             bt_query: dict[str, Any] = {
                 "language_code": location_text_language,
@@ -254,25 +258,29 @@ async def get_phrase_context(
                 key = (loc["book_code"], loc["chapter"], loc["verse"])
                 if key not in text_map:
                     continue
-                enriched.append({
-                    "book_code": loc["book_code"],
-                    "chapter": loc["chapter"],
-                    "verse": loc["verse"],
-                    "text": text_map[key],
-                })
+                enriched.append(
+                    {
+                        "book_code": loc["book_code"],
+                        "chapter": loc["chapter"],
+                        "verse": loc["verse"],
+                        "text": text_map[key],
+                    }
+                )
                 if len(enriched) >= max_locations_per_phrase:
                     break
 
             if not enriched:
                 continue
 
-            result_phrases.append({
-                "phrase": phrase,
-                "df": doc["df"],
-                "min_word_df": doc["min_word_df"],
-                "n": doc["n"],
-                "locations": enriched,
-            })
+            result_phrases.append(
+                {
+                    "phrase": phrase,
+                    "df": doc["df"],
+                    "min_word_df": doc["min_word_df"],
+                    "n": doc["n"],
+                    "locations": enriched,
+                }
+            )
 
         # Order by min_word_df asc, df desc. Python's sort is stable, so a
         # single key tuple gives a stable tie-break.

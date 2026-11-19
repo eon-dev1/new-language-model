@@ -10,24 +10,28 @@ Creates collections and documents in MongoDB for a specified language:
 - Bible text indexes in 'bible_texts' collection
 """
 
-from fastapi import APIRouter, HTTPException, Depends
-from typing import Dict
 import logging
 import re
-from datetime import datetime, timezone
-from db_connector.connection import MongoDBConnector
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, HTTPException
+
 from constants import Collection
-from utils.bible_generator.chapter_verse_numbers import BIBLE_CHAPTER_VERSES, get_all_books, get_chapters_for_book
-from .dependencies import get_db, api_error
+from db_connector.connection import MongoDBConnector
+from utils.bible_generator.chapter_verse_numbers import (
+    BIBLE_CHAPTER_VERSES,
+    get_all_books,
+    get_chapters_for_book,
+)
+
+from .dependencies import api_error, get_db
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-@router.post("/new-language", response_model=Dict[str, str])
-async def create_new_language_mongodb(
-    language: str,
-    db: MongoDBConnector = Depends(get_db)
-):
+
+@router.post("/new-language", response_model=dict[str, str])
+async def create_new_language_mongodb(language: str, db: MongoDBConnector = Depends(get_db)):
     """
     Create a new language dataset in MongoDB for biblical translation work.
 
@@ -47,13 +51,18 @@ async def create_new_language_mongodb(
     Raises:
         HTTPException: 400 if invalid language name, 500 on failure.
     """
-    if not re.match(r'^[a-zA-Z0-9_ -]+$', language):
+    if not re.match(r"^[a-zA-Z0-9_ -]+$", language):
         logger.warning(f"Invalid language name attempted: {language}")
-        raise HTTPException(status_code=400, detail="Invalid language name. Use alphanumeric, spaces, hyphens, or underscores only.")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid language name. Use alphanumeric, spaces, hyphens, or underscores only.",
+        )
 
-    language_code = language.lower().replace(' ', '_').replace('-', '_')
+    language_code = language.lower().replace(" ", "_").replace("-", "_")
     is_english = language_code == "english"
-    logger.info(f"Initiating MongoDB setup for language: {language}, code: {language_code}, is_english: {is_english}")
+    logger.info(
+        f"Initiating MongoDB setup for language: {language}, code: {language_code}, is_english: {is_english}"
+    )
 
     try:
         database = db.get_database()
@@ -77,7 +86,7 @@ async def create_new_language_mongodb(
                 "language_name": language,
                 "language_code": language_code,
                 "is_base_language": is_english,
-                "created_at": datetime.now(timezone.utc),
+                "created_at": datetime.now(UTC),
                 "status": "active",
                 "bible_books_count": len(books),
                 "translation_stats": {
@@ -85,14 +94,16 @@ async def create_new_language_mongodb(
                     "books_completed": 0,
                     "verses_translated": 0,
                     "verses_verified": 0,
-                    "last_updated": None
+                    "last_updated": None,
                 },
-                "total_verses": sum(sum(verses for _, verses in BIBLE_CHAPTER_VERSES[book]) for book in books),
+                "total_verses": sum(
+                    sum(verses for _, verses in BIBLE_CHAPTER_VERSES[book]) for book in books
+                ),
                 "metadata": {
                     "creator": "nlm_fastapi_endpoint",
                     "version": "1.0",
                     "description": f"Biblical translation project for {language}",
-                }
+                },
             }
             await languages_collection.insert_one(language_doc)
             documents_created += 1
@@ -101,7 +112,7 @@ async def create_new_language_mongodb(
             logger.info(f"Language {language} already exists, updating metadata")
             await languages_collection.update_one(
                 {"language_code": language_code},
-                {"$set": {"updated_at": datetime.now(timezone.utc), "status": "active"}}
+                {"$set": {"updated_at": datetime.now(UTC), "status": "active"}},
             )
 
         # 2. Create Bible Books Structure (one per book)
@@ -113,13 +124,15 @@ async def create_new_language_mongodb(
                 logger.warning(f"Chapter/verse data not found for book: {book_name}")
                 continue
 
-            book_code = book_name.lower().replace(' ', '_')
+            book_code = book_name.lower().replace(" ", "_")
 
             # Check if book already exists for this language
-            existing_book = await bible_books_collection.find_one({
-                "language_code": language_code,
-                "book_code": book_code,
-            })
+            existing_book = await bible_books_collection.find_one(
+                {
+                    "language_code": language_code,
+                    "book_code": book_code,
+                }
+            )
 
             if not existing_book:
                 chapters_data = [
@@ -135,12 +148,12 @@ async def create_new_language_mongodb(
                     "total_chapters": len(BIBLE_CHAPTER_VERSES[book_name]),
                     "total_verses": sum(verses for _, verses in BIBLE_CHAPTER_VERSES[book_name]),
                     "chapters": chapters_data,
-                    "created_at": datetime.now(timezone.utc),
+                    "created_at": datetime.now(UTC),
                     "translation_status": "not_started",
                     "metadata": {
                         "testament": "old" if books.index(book_name) < 39 else "new",
                         "canonical_order": books.index(book_name) + 1,
-                    }
+                    },
                 }
 
                 await bible_books_collection.insert_one(book_doc)
@@ -152,9 +165,11 @@ async def create_new_language_mongodb(
         dictionaries_collection = database[Collection.DICTIONARIES]
         collections_touched.add(Collection.DICTIONARIES)
 
-        existing_dict = await dictionaries_collection.find_one({
-            "language_code": language_code,
-        })
+        existing_dict = await dictionaries_collection.find_one(
+            {
+                "language_code": language_code,
+            }
+        )
 
         if not existing_dict:
             dictionary_doc = {
@@ -163,16 +178,24 @@ async def create_new_language_mongodb(
                 "dictionary_name": f"{language} Dictionary",
                 "entries": [],
                 "entry_count": 0,
-                "created_at": datetime.now(timezone.utc),
+                "created_at": datetime.now(UTC),
                 "categories": [
-                    "noun", "verb", "adjective", "adverb", "preposition",
-                    "conjunction", "interjection", "pronoun", "article", "other"
+                    "noun",
+                    "verb",
+                    "adjective",
+                    "adverb",
+                    "preposition",
+                    "conjunction",
+                    "interjection",
+                    "pronoun",
+                    "article",
+                    "other",
                 ],
                 "metadata": {
                     "description": f"Dictionary for {language} translation work",
                     "version": "1.0",
                     "status": "active",
-                }
+                },
             }
             await dictionaries_collection.insert_one(dictionary_doc)
             documents_created += 1
@@ -182,16 +205,18 @@ async def create_new_language_mongodb(
         grammar_collection = database[Collection.GRAMMAR_SYSTEMS]
         collections_touched.add(Collection.GRAMMAR_SYSTEMS)
 
-        existing_grammar = await grammar_collection.find_one({
-            "language_code": language_code,
-        })
+        existing_grammar = await grammar_collection.find_one(
+            {
+                "language_code": language_code,
+            }
+        )
 
         if not existing_grammar:
             grammar_doc = {
                 "language_code": language_code,
                 "language_name": language,
                 "grammar_system_name": f"{language} Grammar System",
-                "created_at": datetime.now(timezone.utc),
+                "created_at": datetime.now(UTC),
                 "categories": {
                     "phonology": {
                         "description": "Sound system and pronunciation rules",
@@ -203,7 +228,12 @@ async def create_new_language_mongodb(
                     },
                     "morphology": {
                         "description": "Word structure and formation",
-                        "subcategories": ["noun_morphology", "verb_morphology", "adjective_morphology", "derivation"],
+                        "subcategories": [
+                            "noun_morphology",
+                            "verb_morphology",
+                            "adjective_morphology",
+                            "derivation",
+                        ],
                         "notes": [],
                         "examples": [],
                         "ai_confidence": None,
@@ -211,7 +241,12 @@ async def create_new_language_mongodb(
                     },
                     "syntax": {
                         "description": "Sentence structure and word order",
-                        "subcategories": ["word_order", "clause_structure", "phrase_structure", "agreement"],
+                        "subcategories": [
+                            "word_order",
+                            "clause_structure",
+                            "phrase_structure",
+                            "agreement",
+                        ],
                         "notes": [],
                         "examples": [],
                         "ai_confidence": None,
@@ -219,7 +254,11 @@ async def create_new_language_mongodb(
                     },
                     "semantics": {
                         "description": "Meaning and interpretation",
-                        "subcategories": ["lexical_semantics", "compositional_semantics", "pragmatics"],
+                        "subcategories": [
+                            "lexical_semantics",
+                            "compositional_semantics",
+                            "pragmatics",
+                        ],
                         "notes": [],
                         "examples": [],
                         "ai_confidence": None,
@@ -227,18 +266,22 @@ async def create_new_language_mongodb(
                     },
                     "discourse": {
                         "description": "Text-level organization and coherence",
-                        "subcategories": ["paragraph_structure", "narrative_patterns", "discourse_markers"],
+                        "subcategories": [
+                            "paragraph_structure",
+                            "narrative_patterns",
+                            "discourse_markers",
+                        ],
                         "notes": [],
                         "examples": [],
                         "ai_confidence": None,
                         "human_verified": False,
-                    }
+                    },
                 },
                 "metadata": {
                     "version": "1.0",
                     "status": "active",
                     "description": f"Comprehensive grammar system for {language}",
-                }
+                },
             }
             await grammar_collection.insert_one(grammar_doc)
             documents_created += 1
@@ -248,17 +291,22 @@ async def create_new_language_mongodb(
         bible_texts_collection = database[Collection.BIBLE_TEXTS]
         collections_touched.add(Collection.BIBLE_TEXTS)
 
-        await bible_texts_collection.create_index([
-            ("language_code", 1),
-            ("book_code", 1),
-            ("chapter", 1),
-            ("verse", 1),
-        ], unique=True)
+        await bible_texts_collection.create_index(
+            [
+                ("language_code", 1),
+                ("book_code", 1),
+                ("chapter", 1),
+                ("verse", 1),
+            ],
+            unique=True,
+        )
 
         await bible_texts_collection.create_index([("language_code", 1)])
         await bible_texts_collection.create_index([("book_code", 1)])
 
-        existing_texts_count = await bible_texts_collection.count_documents({"language_code": language_code})
+        existing_texts_count = await bible_texts_collection.count_documents(
+            {"language_code": language_code}
+        )
         if existing_texts_count == 0:
             logger.info(f"Bible texts collection indexed and ready for {language}")
 
@@ -270,9 +318,14 @@ async def create_new_language_mongodb(
             "documents_created": str(documents_created),
             "collections_touched": str(list(collections_touched)),
             "bible_books_count": str(len(books)),
-            "total_verses_framework": str(sum(sum(verses for _, verses in BIBLE_CHAPTER_VERSES[book])
-                                            for book in books if book in BIBLE_CHAPTER_VERSES))
+            "total_verses_framework": str(
+                sum(
+                    sum(verses for _, verses in BIBLE_CHAPTER_VERSES[book])
+                    for book in books
+                    if book in BIBLE_CHAPTER_VERSES
+                )
+            ),
         }
 
     except Exception as e:
-        raise api_error(f"Create language '{language}'", e)
+        raise api_error(f"Create language '{language}'", e) from e

@@ -24,7 +24,7 @@ state (DuplicateKeyError from the unique (language_code, phrase) index).
 
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from constants import Collection
@@ -138,7 +138,7 @@ async def build_phrase_index(
         # repeats of the same 4-gram must count df once (a verse containing the
         # same formula twice is still one verse-document).
         for i in range(len(tokens) - N_PHRASE + 1):
-            phrase = " ".join(tokens[i:i + N_PHRASE])
+            phrase = " ".join(tokens[i : i + N_PHRASE])
 
             locs = phrase_locations.get(phrase)
             if locs is None:
@@ -159,18 +159,20 @@ async def build_phrase_index(
                 # (df - MAX_LOCATIONS) once past the cap.
                 phrase_df[phrase] += 1
                 if len(locs) < MAX_LOCATIONS:
-                    locs.append({
-                        "book_code": book_code,
-                        "chapter": chapter,
-                        "verse": verse,
-                    })
+                    locs.append(
+                        {
+                            "book_code": book_code,
+                            "chapter": chapter,
+                            "verse": verse,
+                        }
+                    )
 
     # Collapse word_df sets to counts (bound memory before doc construction).
     word_df: dict[str, int] = {tok: len(s) for tok, s in word_df_sets.items()}
     word_df_sets.clear()
 
     # Emit one doc per recurring 4-gram.
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     docs_to_insert: list[dict[str, Any]] = []
 
     for phrase, df in phrase_df.items():
@@ -182,15 +184,17 @@ async def build_phrase_index(
         # the tool filters on. Stored, not thresholded at build time.
         min_wdf = min(word_df.get(t, 0) for t in tokens)
 
-        docs_to_insert.append({
-            "language_code": language_code,
-            "phrase": phrase,
-            "n": N_PHRASE,
-            "df": df,
-            "min_word_df": min_wdf,
-            "locations": phrase_locations[phrase],
-            "last_rebuilt": now,
-        })
+        docs_to_insert.append(
+            {
+                "language_code": language_code,
+                "phrase": phrase,
+                "n": N_PHRASE,
+                "df": df,
+                "min_word_df": min_wdf,
+                "locations": phrase_locations[phrase],
+                "last_rebuilt": now,
+            }
+        )
 
     # Empty-build guard — motor's insert_many([]) raises. This path is real
     # for verified-only target builds with zero verified verses.

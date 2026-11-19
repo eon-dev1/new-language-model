@@ -5,18 +5,21 @@ Health check endpoint for MongoDB connection status.
 Returns connection status, database name, server info, and collection count.
 """
 
-from fastapi import APIRouter, Depends
-from typing import Dict, Any
 import logging
+from typing import Any
+
+from fastapi import APIRouter, Depends
+
 from db_connector.connection import MongoDBConnector
-from .dependencies import get_db, api_error
+
+from .dependencies import api_error, get_db
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-@router.get("/check-connection", response_model=Dict[str, Any])
-async def check_connection(db: MongoDBConnector = Depends(get_db)) -> Dict[str, Any]:
+@router.get("/check-connection", response_model=dict[str, Any])
+async def check_connection(db: MongoDBConnector = Depends(get_db)) -> dict[str, Any]:
     """
     Check MongoDB connection health and return status information.
 
@@ -37,4 +40,4 @@ async def check_connection(db: MongoDBConnector = Depends(get_db)) -> Dict[str, 
         return health_info
 
     except Exception as e:
-        raise api_error("Connection check", e)
+        raise api_error("Connection check", e) from e

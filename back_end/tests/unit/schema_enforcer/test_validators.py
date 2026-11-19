@@ -5,16 +5,14 @@ TDD Step 3: These tests are written BEFORE the implementation.
 Run with: pytest tests/unit/schema_enforcer/test_validators.py -v
 """
 
-import pytest
-
 
 class TestRequiredFieldsValidation:
     """Tests for validate_required_fields function"""
 
     def test_validate_required_fields_all_present(self):
         """Returns empty list when all required fields present"""
-        from utils.schema_enforcer.validators import validate_required_fields
         from utils.schema_enforcer.schema_definition import EXPECTED_COLLECTIONS
+        from utils.schema_enforcer.validators import validate_required_fields
 
         doc = {
             "language_code": "english",
@@ -30,8 +28,8 @@ class TestRequiredFieldsValidation:
 
     def test_validate_required_fields_missing_one(self):
         """Returns issue when required field missing"""
-        from utils.schema_enforcer.validators import validate_required_fields
         from utils.schema_enforcer.schema_definition import EXPECTED_COLLECTIONS
+        from utils.schema_enforcer.validators import validate_required_fields
 
         doc = {"language_code": "test"}  # missing book_code, chapter, etc.
         schema = EXPECTED_COLLECTIONS["bible_texts"]
@@ -80,7 +78,6 @@ class TestBookCodeValidation:
         assert len(validate_book_code("1 chronicles")) > 0  # Space
 
 
-
 class TestBookOrderValidation:
     """Tests for validate_book_order validator"""
 
@@ -119,8 +116,8 @@ class TestEmbeddedSchemaRecursion:
 
     def test_list_typed_recursion_catches_missing_subfield(self):
         """A chapters[] item missing verse_count is flagged."""
-        from utils.schema_enforcer.validators import validate_document
         from utils.schema_enforcer.schema_definition import EXPECTED_COLLECTIONS
+        from utils.schema_enforcer.validators import validate_document
 
         doc = self._valid_bible_books_doc()
         doc["chapters"] = [{"chapter": 1}]  # missing verse_count
@@ -128,14 +125,12 @@ class TestEmbeddedSchemaRecursion:
 
         issues = validate_document(doc, schema, "bible_books")
 
-        assert any(
-            "chapters[]" in issue and "verse_count" in issue for issue in issues
-        ), issues
+        assert any("chapters[]" in issue and "verse_count" in issue for issue in issues), issues
 
     def test_dict_typed_recursion_catches_missing_subfield(self):
         """The metadata dict missing canonical_order is flagged."""
-        from utils.schema_enforcer.validators import validate_document
         from utils.schema_enforcer.schema_definition import EXPECTED_COLLECTIONS
+        from utils.schema_enforcer.validators import validate_document
 
         doc = self._valid_bible_books_doc()
         doc["metadata"] = {"testament": "old"}  # missing canonical_order
@@ -143,14 +138,12 @@ class TestEmbeddedSchemaRecursion:
 
         issues = validate_document(doc, schema, "bible_books")
 
-        assert any(
-            "metadata" in issue and "canonical_order" in issue for issue in issues
-        ), issues
+        assert any("metadata" in issue and "canonical_order" in issue for issue in issues), issues
 
     def test_valid_doc_has_no_embedded_issues(self):
         """A fully-conforming doc produces no embedded-schema issues."""
-        from utils.schema_enforcer.validators import validate_document
         from utils.schema_enforcer.schema_definition import EXPECTED_COLLECTIONS
+        from utils.schema_enforcer.validators import validate_document
 
         doc = self._valid_bible_books_doc()
         schema = EXPECTED_COLLECTIONS["bible_books"]
@@ -161,8 +154,8 @@ class TestEmbeddedSchemaRecursion:
 
     def test_missing_embedded_field_entirely_does_not_crash(self):
         """A doc missing chapters altogether is caught by required_fields, not a crash."""
-        from utils.schema_enforcer.validators import validate_document
         from utils.schema_enforcer.schema_definition import EXPECTED_COLLECTIONS
+        from utils.schema_enforcer.validators import validate_document
 
         doc = self._valid_bible_books_doc()
         del doc["chapters"]
@@ -174,8 +167,8 @@ class TestEmbeddedSchemaRecursion:
 
     def test_dict_typed_field_does_not_misfire_as_list(self):
         """metadata (a dict) sitting beside chapters (a list) must not be iterated as a list."""
-        from utils.schema_enforcer.validators import validate_embedded_schema
         from utils.schema_enforcer.schema_definition import EXPECTED_COLLECTIONS
+        from utils.schema_enforcer.validators import validate_embedded_schema
 
         doc = self._valid_bible_books_doc()
         schema = EXPECTED_COLLECTIONS["bible_books"]

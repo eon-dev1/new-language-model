@@ -9,8 +9,9 @@ used throughout the codebase.
 from enum import Enum
 
 
-class Collection(str, Enum):
+class Collection(str, Enum):  # noqa: UP042 -- StrEnum would change str()/format() output
     """MongoDB collection names."""
+
     LANGUAGES = "languages"
     BASE_STRUCTURE_BIBLE = "base_structure_bible"  # Canonical structure (generator scripts)
     BIBLE_BOOKS = "bible_books"  # Language-specific book metadata

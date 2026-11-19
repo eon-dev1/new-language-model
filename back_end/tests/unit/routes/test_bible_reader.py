@@ -28,9 +28,7 @@ class TestVerseUpsert:
 
     @pytest.mark.asyncio
     async def test_update_verse_text_creates_new_verse(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         PUT on a verse that doesn't exist should create it (upsert), not 404.
@@ -38,7 +36,7 @@ class TestVerseUpsert:
         """
         response = await async_client.put(
             f"/api/verses/{clean_test_language}/genesis/1/1",
-            json={"translated_text": "In the beginning..."}
+            json={"translated_text": "In the beginning..."},
         )
         assert response.status_code == 200, (
             f"Expected 200 (upsert), got {response.status_code}: {response.text}"
@@ -49,9 +47,7 @@ class TestVerseUpsert:
 
     @pytest.mark.asyncio
     async def test_update_verse_text_second_save_updates_not_duplicates(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         Second PUT on the same verse should update, not create a second document.
@@ -85,17 +81,13 @@ class TestEnglishOnlyFallback:
 
     @pytest.mark.asyncio
     async def test_get_chapter_returns_english_when_no_translation(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         GET verses for a book with no translation data should return English-only
         verses (not 404). translated_text should be empty string.
         """
-        response = await async_client.get(
-            f"/api/verses/{clean_test_language}/genesis/1"
-        )
+        response = await async_client.get(f"/api/verses/{clean_test_language}/genesis/1")
         assert response.status_code == 200, (
             f"Expected English-only fallback (200), got {response.status_code}: {response.text}. "
             "Check: is English imported in the test DB?"
@@ -106,7 +98,9 @@ class TestEnglishOnlyFallback:
             "Check: is English genesis chapter 1 imported in the test DB?"
         )
         for verse in data["verses"]:
-            assert verse["english_text"], f"English text should be populated on verse {verse['verse']}"
+            assert verse["english_text"], (
+                f"English text should be populated on verse {verse['verse']}"
+            )
             assert verse["translated_text"] == "", (
                 f"translated_text should be empty string for English-only verse {verse['verse']}, "
                 f"got: {verse['translated_text']!r}"
@@ -117,18 +111,14 @@ class TestEnglishOnlyFallback:
 
     @pytest.mark.asyncio
     async def test_get_chapter_returns_404_for_genuinely_missing_data(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         GET verses for a completely nonexistent book_code should still 404.
         The fallback only applies when English has data — a bogus book_code
         should produce a genuine 404 since neither target nor English will have it.
         """
-        response = await async_client.get(
-            f"/api/verses/{clean_test_language}/not_a_real_book/1"
-        )
+        response = await async_client.get(f"/api/verses/{clean_test_language}/not_a_real_book/1")
         assert response.status_code == 404, (
             f"Expected 404 for nonexistent book, got {response.status_code}"
         )
@@ -143,9 +133,7 @@ class TestBibleBooksAlwaysReturns:
 
     @pytest.mark.asyncio
     async def test_bible_books_always_returns_books_for_new_language(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         GET /bible-books for a language with zero data should return all 66 books
@@ -165,9 +153,7 @@ class TestBibleBooksAlwaysReturns:
 
     @pytest.mark.asyncio
     async def test_bible_books_marks_untranslated_books_has_data_false(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """All books for a new language should have has_data: false."""
         response = await async_client.get(f"/api/bible-books/{clean_test_language}")
@@ -185,9 +171,7 @@ class TestBibleBooksAlwaysReturns:
 
     @pytest.mark.asyncio
     async def test_bible_books_has_data_true_for_imported_language(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         After saving a verse for a language, subsequent bible-books call should
@@ -217,14 +201,11 @@ class TestClearVerseText:
 
     @pytest.mark.asyncio
     async def test_empty_text_sets_human_verified_false(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """Saving an empty string must return human_verified=False."""
         response = await async_client.put(
-            f"/api/verses/{clean_test_language}/genesis/1/1",
-            json={"translated_text": ""}
+            f"/api/verses/{clean_test_language}/genesis/1/1", json={"translated_text": ""}
         )
         assert response.status_code == 200
         data = response.json()
@@ -233,14 +214,11 @@ class TestClearVerseText:
 
     @pytest.mark.asyncio
     async def test_whitespace_only_normalizes_to_empty(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """Whitespace-only text is stored as empty and sets human_verified=False."""
         response = await async_client.put(
-            f"/api/verses/{clean_test_language}/genesis/1/1",
-            json={"translated_text": "   "}
+            f"/api/verses/{clean_test_language}/genesis/1/1", json={"translated_text": "   "}
         )
         assert response.status_code == 200
         data = response.json()
@@ -249,14 +227,12 @@ class TestClearVerseText:
 
     @pytest.mark.asyncio
     async def test_nonempty_text_still_sets_human_verified_true(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """Non-empty save continues to set human_verified=True (regression guard)."""
         response = await async_client.put(
             f"/api/verses/{clean_test_language}/genesis/1/1",
-            json={"translated_text": "In the beginning"}
+            json={"translated_text": "In the beginning"},
         )
         assert response.status_code == 200
         data = response.json()
@@ -265,9 +241,7 @@ class TestClearVerseText:
 
     @pytest.mark.asyncio
     async def test_clear_after_save_transitions_verified_to_false(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """Save real text (verified=True), then clear it — DB must reflect verified=False."""
         url = f"/api/verses/{clean_test_language}/genesis/1/1"

@@ -29,7 +29,6 @@ DDL_STATEMENTS: list[str] = [
         language_code TEXT NOT NULL UNIQUE
             GENERATED ALWAYS AS (json_extract(data, '$.language_code')) STORED
     )""",
-
     # english_text_lc / translated_text_lc are application-maintained lowercase
     # copies of verse text. They cannot be GENERATED columns: SQLite's lower()
     # is ASCII-only, which would miss diacritic-bearing target languages.
@@ -53,7 +52,6 @@ DDL_STATEMENTS: list[str] = [
     )""",
     # No language_code index: the UNIQUE constraint's index already leads with it.
     "CREATE INDEX IF NOT EXISTS idx_bible_texts_book_code ON bible_texts(book_code)",
-
     """CREATE TABLE IF NOT EXISTS bible_books (
         id TEXT PRIMARY KEY NOT NULL,
         data TEXT NOT NULL,
@@ -66,7 +64,6 @@ DDL_STATEMENTS: list[str] = [
         UNIQUE (language_code, book_code)
     )""",
     # No separate language_code index: the UNIQUE constraint's index already leads with it.
-
     """CREATE TABLE IF NOT EXISTS base_structure_bible (
         id TEXT PRIMARY KEY NOT NULL,
         book TEXT NOT NULL,
@@ -83,7 +80,6 @@ DDL_STATEMENTS: list[str] = [
         UNIQUE (book, chapter, verse)
     )""",
     "CREATE INDEX IF NOT EXISTS idx_base_structure_bible_book_order ON base_structure_bible(book_order)",
-
     # Real columns, not a JSON blob: entry_count is incremented in SQL
     # (`entry_count = entry_count + 1`), which only works on a real column.
     # categories and metadata are the only JSON TEXT columns on this table.
@@ -119,14 +115,12 @@ DDL_STATEMENTS: list[str] = [
         updated_at TEXT,
         PRIMARY KEY (dictionary_id, word)
     )""",
-
     """CREATE TABLE IF NOT EXISTS grammar_systems (
         id TEXT PRIMARY KEY NOT NULL,
         data TEXT NOT NULL,
         language_code TEXT NOT NULL UNIQUE
             GENERATED ALWAYS AS (json_extract(data, '$.language_code')) STORED
     )""",
-
     """CREATE TABLE IF NOT EXISTS correction_log (
         id TEXT PRIMARY KEY NOT NULL,
         data TEXT NOT NULL,
@@ -139,7 +133,6 @@ DDL_STATEMENTS: list[str] = [
     )""",
     "CREATE INDEX IF NOT EXISTS idx_correction_log_language_time ON correction_log(language_code, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_correction_log_language_type_time ON correction_log(language_code, content_type, created_at DESC)",
-
     """CREATE TABLE IF NOT EXISTS notes (
         id TEXT PRIMARY KEY NOT NULL,
         language_code TEXT NOT NULL,
@@ -149,7 +142,6 @@ DDL_STATEMENTS: list[str] = [
         updated_at TEXT NOT NULL
     )""",
     "CREATE INDEX IF NOT EXISTS idx_notes_language_code ON notes(language_code)",
-
     """CREATE TABLE IF NOT EXISTS chat_conversations (
         id TEXT PRIMARY KEY NOT NULL,
         title TEXT NOT NULL,
@@ -169,7 +161,6 @@ DDL_STATEMENTS: list[str] = [
         thinking_content TEXT,
         PRIMARY KEY (conversation_id, seq)
     )""",
-
     # Rebuilt from bible_texts, never looked up by a surrogate id. The natural
     # unique pair is the primary key.
     """CREATE TABLE IF NOT EXISTS word_index (
@@ -186,7 +177,6 @@ DDL_STATEMENTS: list[str] = [
     )""",
     "CREATE INDEX IF NOT EXISTS idx_word_index_frequency_sort ON word_index(language_code, total_count DESC)",
     "CREATE INDEX IF NOT EXISTS idx_word_index_dictionary_gap ON word_index(language_code, in_dictionary)",
-
     # Same rationale as word_index: rebuilt, not migrated; keyed by the
     # natural unique pair.
     """CREATE TABLE IF NOT EXISTS phrase_index (

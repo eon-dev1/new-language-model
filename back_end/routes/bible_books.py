@@ -5,25 +5,28 @@ Bible books endpoint for retrieving book structure by language.
 Returns the list of Bible books with chapter/verse counts for a specific language.
 """
 
-from fastapi import APIRouter, HTTPException, Path, Depends
-from typing import Dict, Any
 import logging
-from db_connector.connection import MongoDBConnector
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Path
+
 from constants import Collection
-from .dependencies import get_db, api_error
+from db_connector.connection import MongoDBConnector
 from shared.chat_config import load_config
-from utils.usfm_parser.usfm_book_codes import get_all_book_codes, USFM_BOOK_DATA, BOOK_CODE_TO_USFM
 from utils.bible_generator.chapter_verse_numbers import BIBLE_CHAPTER_VERSES
+from utils.usfm_parser.usfm_book_codes import BOOK_CODE_TO_USFM, USFM_BOOK_DATA, get_all_book_codes
+
+from .dependencies import api_error, get_db
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-@router.get("/bible-books/{language}", response_model=Dict[str, Any])
+@router.get("/bible-books/{language}", response_model=dict[str, Any])
 async def get_bible_books(
     language: str = Path(..., description="Language code (e.g., 'english', 'kope')"),
-    db: MongoDBConnector = Depends(get_db)
-) -> Dict[str, Any]:
+    db: MongoDBConnector = Depends(get_db),
+) -> dict[str, Any]:
     """
     Get all Bible books for a specific language.
 
@@ -46,7 +49,7 @@ async def get_bible_books(
     """
     try:
         # Normalize language code
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
 
         database = db.get_database()
         bible_books_collection = database[Collection.BIBLE_BOOKS]
@@ -62,8 +65,8 @@ async def get_bible_books(
                 "total_verses": 1,
                 "translation_status": 1,
                 "metadata.testament": 1,
-                "metadata.canonical_order": 1
-            }
+                "metadata.canonical_order": 1,
+            },
         ).sort("metadata.canonical_order", 1)
 
         books = await cursor.to_list(length=None)
@@ -77,20 +80,24 @@ async def get_bible_books(
             # Aggregate book structure from individual verses
             pipeline = [
                 {"$match": {"language_code": language_code}},
-                {"$group": {
-                    "_id": "$book_code",
-                    "total_verses": {"$sum": 1},
-                    "chapters": {"$addToSet": "$chapter"}
-                }},
-                {"$project": {
-                    "_id": 0,
-                    "book_code": "$_id",
-                    "book_name": "$_id",  # Use code as display name
-                    "total_chapters": {"$size": "$chapters"},
-                    "total_verses": 1,
-                    "translation_status": {"$literal": "imported"}
-                }},
-                {"$sort": {"book_code": 1}}
+                {
+                    "$group": {
+                        "_id": "$book_code",
+                        "total_verses": {"$sum": 1},
+                        "chapters": {"$addToSet": "$chapter"},
+                    }
+                },
+                {
+                    "$project": {
+                        "_id": 0,
+                        "book_code": "$_id",
+                        "book_name": "$_id",  # Use code as display name
+                        "total_chapters": {"$size": "$chapters"},
+                        "total_verses": 1,
+                        "translation_status": {"$literal": "imported"},
+                    }
+                },
+                {"$sort": {"book_code": 1}},
             ]
 
             derived_cursor = bible_texts.aggregate(pipeline)
@@ -104,7 +111,9 @@ async def get_bible_books(
             if books:
                 logger.info(f"Derived {len(books)} books from bible_texts for {language_code}")
             else:
-                logger.warning(f"No Bible data found for language: {language_code} — will fill from English")
+                logger.warning(
+                    f"No Bible data found for language: {language_code} — will fill from English"
+                )
         else:
             logger.info(f"Retrieved {len(books)} Bible books for language: {language_code}")
 
@@ -121,7 +130,7 @@ async def get_bible_books(
                 "total_verses": 1,
                 "metadata.testament": 1,
                 "metadata.canonical_order": 1,
-            }
+            },
         )
         english_books = {b["book_code"]: b for b in await english_cursor.to_list(length=None)}
 
@@ -142,15 +151,17 @@ async def get_bible_books(
                 merged.append(lang_books[book_code])
             elif book_code in english_books:
                 eng = english_books[book_code]
-                merged.append({
-                    "book_code": book_code,
-                    "book_name": eng["book_name"],
-                    "total_chapters": eng["total_chapters"],
-                    "total_verses": eng["total_verses"],
-                    "translation_status": "not_started",
-                    "metadata": eng.get("metadata", {}),
-                    "has_data": False,
-                })
+                merged.append(
+                    {
+                        "book_code": book_code,
+                        "book_name": eng["book_name"],
+                        "total_chapters": eng["total_chapters"],
+                        "total_verses": eng["total_verses"],
+                        "translation_status": "not_started",
+                        "metadata": eng.get("metadata", {}),
+                        "has_data": False,
+                    }
+                )
 
         # Edge case: English bible_books also empty (unlikely dev-only scenario)
         if not english_books:
@@ -163,26 +174,24 @@ async def get_bible_books(
                     total_chapters = len(BIBLE_CHAPTER_VERSES.get(display_name, []))
                     total_verses = sum(v for _, v in BIBLE_CHAPTER_VERSES.get(display_name, []))
                     canonical_pos = order_map.get(book_code, 999)
-                    merged.append({
-                        "book_code": book_code,
-                        "book_name": display_name,
-                        "total_chapters": total_chapters,
-                        "total_verses": total_verses,
-                        "translation_status": "not_started",
-                        "metadata": {
-                            "testament": "old" if canonical_pos <= 39 else "new",
-                            "canonical_order": canonical_pos,
-                        },
-                        "has_data": False,
-                    })
+                    merged.append(
+                        {
+                            "book_code": book_code,
+                            "book_name": display_name,
+                            "total_chapters": total_chapters,
+                            "total_verses": total_verses,
+                            "translation_status": "not_started",
+                            "metadata": {
+                                "testament": "old" if canonical_pos <= 39 else "new",
+                                "canonical_order": canonical_pos,
+                            },
+                            "has_data": False,
+                        }
+                    )
 
-        return {
-            "language": language_code,
-            "books": merged,
-            "count": len(merged)
-        }
+        return {"language": language_code, "books": merged, "count": len(merged)}
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Retrieve Bible books for {language}", e)
+        raise api_error(f"Retrieve Bible books for {language}", e) from e

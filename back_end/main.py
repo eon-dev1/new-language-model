@@ -1,20 +1,21 @@
 # main.py
 
-import os
-import logging
-import uuid
 import asyncio
+import logging
+import os
+import uuid
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from pymongo.errors import ConnectionFailure, OperationFailure, ServerSelectionTimeoutError
 
 from db_connector.auth_probe import AuthEnforcementError, verify_auth_enforced
 from db_connector.connection import get_mongodb_connector
-from utils.schema_enforcer.enforcer import SchemaEnforcer
 from shared.logging_setup import install_logging, request_id_var
+from utils.schema_enforcer.enforcer import SchemaEnforcer
 
-FAST_API_PORT = int(os.getenv('FAST_API_PORT', 8221))
+FAST_API_PORT = int(os.getenv("FAST_API_PORT", "8221"))
 
 install_logging()
 
@@ -54,13 +55,13 @@ async def lifespan(app: FastAPI):
         connector = await asyncio.wait_for(get_mongodb_connector(), AUTH_BUDGET_S)
     except AuthEnforcementError:
         raise  # fatal — no HTTP server binds
-    except asyncio.TimeoutError as e:
+    except TimeoutError as e:
         raise AuthEnforcementError("auth verification did not reach a verdict") from e
     except OperationFailure as e:
         if e.code in (13, 18):  # our credential is absent/stale
             raise AuthEnforcementError(MIGRATION_MESSAGE) from e
         raise  # unknown auth code — fail closed
-    except (ConnectionFailure, ServerSelectionTimeoutError):
+    except ConnectionFailure, ServerSelectionTimeoutError:
         pass  # mongod down — existing path, connector stays None
 
     # Anything not named above propagates and is fatal — by design, not by
@@ -83,30 +84,33 @@ app = FastAPI(
     title="NLM FastAPI Endpoint",
     description="API for New Language Model Bible translation operations",
     version="0.0.1",
-    docs_url=None, redoc_url=None, openapi_url=None,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
     lifespan=lifespan,
 )
 
 # Import routers
-from routes.check_connection import router as check_connection_router
-from routes.languages import router as languages_router
 from routes.bible_books import router as bible_books_router
-from routes.new_language import router as new_language_router
-from routes.import_bible import router as import_bible_router
-from routes.export_bible import router as export_bible_router
 from routes.bible_reader import router as bible_reader_router
-from routes.dictionary import router as dictionary_router
-from routes.grammar import router as grammar_router
-from routes.chat_config import router as chat_config_router
 from routes.chat import router as chat_router
+from routes.chat_config import router as chat_config_router
 from routes.chat_conversations import router as chat_conversations_router
 from routes.chat_skills import router as chat_skills_router
-from routes.word_index import router as word_index_router
-from routes.load_base_language import router as load_base_language_router
-from routes.translate import router as translate_router
-from routes.memories import router as memories_router
+from routes.check_connection import router as check_connection_router
 from routes.correction_log import router as correction_log_router
 from routes.db_backup import router as db_backup_router
+from routes.dictionary import router as dictionary_router
+from routes.export_bible import router as export_bible_router
+from routes.grammar import router as grammar_router
+from routes.import_bible import router as import_bible_router
+from routes.languages import router as languages_router
+from routes.load_base_language import router as load_base_language_router
+from routes.memories import router as memories_router
+from routes.new_language import router as new_language_router
+from routes.translate import router as translate_router
+from routes.word_index import router as word_index_router
+
 
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
@@ -117,6 +121,7 @@ async def request_id_middleware(request: Request, call_next):
     finally:
         request_id_var.reset(token)
     return response
+
 
 app.add_middleware(
     TrustedHostMiddleware,
@@ -146,10 +151,11 @@ app.include_router(db_backup_router, prefix="/api")
 
 if __name__ == "__main__":
     import uvicorn
+
     logger.info(f"Starting server on localhost:{FAST_API_PORT}")
     uvicorn.run(
         app,
         host="127.0.0.1",  # Only localhost
         port=FAST_API_PORT,
-        log_level="info"
+        log_level="info",
     )

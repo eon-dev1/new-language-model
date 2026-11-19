@@ -52,7 +52,7 @@ class TestListDictionaryEntries:
         from mcp_server.tools.dictionary import list_dictionary_entries
 
         # Get all entries
-        all_result = await list_dictionary_entries(mock_mcp_db, "heb")
+        await list_dictionary_entries(mock_mcp_db, "heb")
 
         # Get with limit
         limited = await list_dictionary_entries(mock_mcp_db, "heb", limit=1)
@@ -174,9 +174,7 @@ class TestUpsertDictionaryEntries:
             }
         ]
 
-        result = await upsert_dictionary_entries(
-            mock_mcp_db, "heb", new_entries
-        )
+        result = await upsert_dictionary_entries(mock_mcp_db, "heb", new_entries)
 
         assert result["created"] >= 1
         assert "total" in result
@@ -195,9 +193,7 @@ class TestUpsertDictionaryEntries:
             }
         ]
 
-        result = await upsert_dictionary_entries(
-            mock_mcp_db, "heb", entries
-        )
+        result = await upsert_dictionary_entries(mock_mcp_db, "heb", entries)
 
         assert result["updated"] >= 1
 
@@ -211,9 +207,7 @@ class TestUpsertDictionaryEntries:
             {"word": "חדש", "definition": "new word", "part_of_speech": "adjective"},
         ]
 
-        result = await upsert_dictionary_entries(
-            mock_mcp_db, "heb", entries
-        )
+        result = await upsert_dictionary_entries(mock_mcp_db, "heb", entries)
 
         assert result["created"] + result["updated"] == 2
 
@@ -224,9 +218,7 @@ class TestUpsertDictionaryEntries:
 
         entries = [{"word": "test", "definition": "test def", "part_of_speech": "noun"}]
 
-        result = await upsert_dictionary_entries(
-            mock_mcp_db, "heb", entries
-        )
+        result = await upsert_dictionary_entries(mock_mcp_db, "heb", entries)
 
         assert "created" in result
         assert "updated" in result
@@ -249,9 +241,7 @@ class TestUpsertDictionaryEntries:
 
         entries = [{"word": "test", "definition": "test", "part_of_speech": "noun"}]
 
-        result = await upsert_dictionary_entries(
-            mock_mcp_db, "nonexistent", entries
-        )
+        result = await upsert_dictionary_entries(mock_mcp_db, "nonexistent", entries)
 
         assert "error" in result
         assert result["error"]["code"] == "not_found"
@@ -264,9 +254,7 @@ class TestUpsertDictionaryEntries:
         # Missing required field 'definition'
         entries = [{"word": "test", "part_of_speech": "noun"}]
 
-        result = await upsert_dictionary_entries(
-            mock_mcp_db, "heb", entries
-        )
+        result = await upsert_dictionary_entries(mock_mcp_db, "heb", entries)
 
         assert "error" in result
         assert result["error"]["code"] == "validation_error"
@@ -275,6 +263,7 @@ class TestUpsertDictionaryEntries:
     async def test_upsert_rejects_oversized_word(self, mock_mcp_db):
         """Words exceeding max_length are rejected, not written."""
         from mcp_server.tools.dictionary import upsert_dictionary_entries
+
         entries = [{"word": "x" * 300, "definition": "test"}]
         result = await upsert_dictionary_entries(mock_mcp_db, "heb", entries)
         assert "error" in result or result.get("failed", 0) > 0
@@ -283,6 +272,7 @@ class TestUpsertDictionaryEntries:
     async def test_upsert_rejects_wrong_type_definition(self, mock_mcp_db):
         """Definition must be a string, not a number or dict."""
         from mcp_server.tools.dictionary import upsert_dictionary_entries
+
         entries = [{"word": "test", "definition": 12345}]
         result = await upsert_dictionary_entries(mock_mcp_db, "heb", entries)
         assert "error" in result or result.get("failed", 0) > 0
@@ -291,6 +281,7 @@ class TestUpsertDictionaryEntries:
     async def test_upsert_rejects_dollar_prefix_keys(self, mock_mcp_db):
         """Entries with $-prefixed keys (operator injection attempt) are rejected."""
         from mcp_server.tools.dictionary import upsert_dictionary_entries
+
         entries = [{"word": "test", "definition": "ok", "$set": {"x": 1}}]
         result = await upsert_dictionary_entries(mock_mcp_db, "heb", entries)
         assert "error" in result or result.get("failed", 0) > 0
@@ -299,8 +290,15 @@ class TestUpsertDictionaryEntries:
     async def test_upsert_still_accepts_valid_entry(self, mock_mcp_db):
         """Regression: normal LLM-shaped entries still accepted after validation."""
         from mcp_server.tools.dictionary import upsert_dictionary_entries
-        entries = [{"word": "shalom", "definition": "peace", "part_of_speech": "noun",
-                    "examples": ["shalom aleichem"]}]
+
+        entries = [
+            {
+                "word": "shalom",
+                "definition": "peace",
+                "part_of_speech": "noun",
+                "examples": ["shalom aleichem"],
+            }
+        ]
         result = await upsert_dictionary_entries(mock_mcp_db, "heb", entries)
         assert result.get("created", 0) + result.get("updated", 0) >= 1
 
@@ -341,8 +339,13 @@ class TestUpsertDictionaryEntries:
         the tool call that saves it, matching routes/dictionary.py's REST behavior."""
         from mcp_server.tools.dictionary import upsert_dictionary_entries
 
-        entries = [{"word": "אלהים", "definition": "corrected: God, gods (plural form)",
-                     "part_of_speech": "noun"}]
+        entries = [
+            {
+                "word": "אלהים",
+                "definition": "corrected: God, gods (plural form)",
+                "part_of_speech": "noun",
+            }
+        ]
         result = await upsert_dictionary_entries(mock_mcp_db, "heb", entries)
         assert result["updated"] == 1
 

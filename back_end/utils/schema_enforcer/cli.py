@@ -12,12 +12,12 @@ import argparse
 import asyncio
 import json
 import sys
-from typing import Optional
+from pathlib import Path
 
 from utils.schema_enforcer.enforcer import SchemaEnforcer
 
 
-def parse_args(args: Optional[list[str]] = None) -> argparse.Namespace:
+def parse_args(args: list[str] | None = None) -> argparse.Namespace:
     """
     Parse command line arguments.
 
@@ -133,8 +133,11 @@ async def run(args: argparse.Namespace) -> int:
 
         # Write JSON output if requested
         if args.output:
-            with open(args.output, "w") as f:
-                json.dump(report.to_json(), f, indent=2)
+            await asyncio.to_thread(
+                Path(args.output).write_text,
+                json.dumps(report.to_json(), indent=2),
+                encoding="utf-8",
+            )
             if args.verbose:
                 print(f"\nReport written to: {args.output}")
 

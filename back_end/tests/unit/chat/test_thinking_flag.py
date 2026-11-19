@@ -6,8 +6,9 @@ Failure points targeted:
 - T2: Global flag True allows beta endpoint when request asks for thinking
 """
 
+from unittest.mock import MagicMock, patch
+
 import pytest
-from unittest.mock import patch, MagicMock
 
 from utils.llm_provider import AnthropicProvider
 
@@ -38,7 +39,9 @@ class TestGlobalThinkingGate:
     """Verify the global config flag gates beta endpoint selection in stream_chat."""
 
     def _make_provider(self):
-        return AnthropicProvider(api_key="test", model="claude-sonnet-4-6", provider_type="openrouter")
+        return AnthropicProvider(
+            api_key="test", model="claude-sonnet-4-6", provider_type="openrouter"
+        )
 
     @pytest.mark.asyncio
     async def test_global_flag_false_blocks_beta_even_when_requested(self):
@@ -52,8 +55,13 @@ class TestGlobalThinkingGate:
         beta_called = []
         regular_called = []
 
-        provider.client.beta.messages.stream = lambda **kw: (beta_called.append(kw), FakeStreamCtx())[1]
-        provider.client.messages.stream = lambda **kw: (regular_called.append(kw), FakeStreamCtx())[1]
+        provider.client.beta.messages.stream = lambda **kw: (
+            beta_called.append(kw),
+            FakeStreamCtx(),
+        )[1]
+        provider.client.messages.stream = lambda **kw: (regular_called.append(kw), FakeStreamCtx())[
+            1
+        ]
 
         with patch("utils.llm_provider.load_config", return_value={"thinking_enabled": False}):
             async for _ in provider.stream_chat(
@@ -77,7 +85,10 @@ class TestGlobalThinkingGate:
         provider = self._make_provider()
         beta_called = []
 
-        provider.client.beta.messages.stream = lambda **kw: (beta_called.append(kw), FakeStreamCtx())[1]
+        provider.client.beta.messages.stream = lambda **kw: (
+            beta_called.append(kw),
+            FakeStreamCtx(),
+        )[1]
         # Regular stream should not be called in this path; leave it unmocked to fail loudly if hit
 
         with patch("utils.llm_provider.load_config", return_value={"thinking_enabled": True}):

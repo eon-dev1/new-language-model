@@ -4,25 +4,28 @@ Tests for mcp_server/tools/phrase_index.py — get_phrase_context.
 Run with: pytest tests/unit/phrase_index/test_tool.py -v
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
 from mcp_server.tools.phrase_index import (
-    get_phrase_context,
+    MAX_LANGUAGE_CODE_LEN,
     MAX_TEXT_CHARS,
     MAX_UNIQUE_4GRAMS,
-    MAX_LANGUAGE_CODE_LEN,
+    get_phrase_context,
 )
 
 from .conftest import MockDB
 
 
 def _seed_languages(db):
-    db.seed("languages", [
-        {"language_code": "english", "language_name": "English", "is_base_language": True},
-        {"language_code": "bughotu", "language_name": "Bughotu", "is_base_language": False},
-    ])
+    db.seed(
+        "languages",
+        [
+            {"language_code": "english", "language_name": "English", "is_base_language": True},
+            {"language_code": "bughotu", "language_name": "Bughotu", "is_base_language": False},
+        ],
+    )
 
 
 def _phrase_doc(lang, phrase, df, min_word_df, locations):
@@ -33,7 +36,7 @@ def _phrase_doc(lang, phrase, df, min_word_df, locations):
         "df": df,
         "min_word_df": min_word_df,
         "locations": locations,
-        "last_rebuilt": datetime.now(timezone.utc),
+        "last_rebuilt": datetime.now(UTC),
     }
 
 
@@ -61,19 +64,31 @@ async def test_cross_lingual_mode_returns_verified_target_text():
     """
     db = MockDB()
     _seed_languages(db)
-    db.seed("phrase_index", [
-        _phrase_doc("english", "the tent of meeting", df=3, min_word_df=50, locations=[
-            {"book_code": "exodus", "chapter": 27, "verse": 21},
-            {"book_code": "numbers", "chapter": 1, "verse": 1},
-            {"book_code": "numbers", "chapter": 2, "verse": 2},
-        ]),
-    ])
-    db.seed("bible_texts", [
-        _bt("bughotu", "exodus", 27, 21, "buq-tent-meeting-1", verified=True),
-        _bt("bughotu", "numbers", 1, 1, "buq-tent-meeting-2", verified=True),
-        # Unverified — must be excluded
-        _bt("bughotu", "numbers", 2, 2, "unverified-draft", verified=False),
-    ])
+    db.seed(
+        "phrase_index",
+        [
+            _phrase_doc(
+                "english",
+                "the tent of meeting",
+                df=3,
+                min_word_df=50,
+                locations=[
+                    {"book_code": "exodus", "chapter": 27, "verse": 21},
+                    {"book_code": "numbers", "chapter": 1, "verse": 1},
+                    {"book_code": "numbers", "chapter": 2, "verse": 2},
+                ],
+            ),
+        ],
+    )
+    db.seed(
+        "bible_texts",
+        [
+            _bt("bughotu", "exodus", 27, 21, "buq-tent-meeting-1", verified=True),
+            _bt("bughotu", "numbers", 1, 1, "buq-tent-meeting-2", verified=True),
+            # Unverified — must be excluded
+            _bt("bughotu", "numbers", 2, 2, "unverified-draft", verified=False),
+        ],
+    )
 
     result = await get_phrase_context(
         db,
@@ -102,14 +117,26 @@ async def test_intra_target_mode_default_location_language():
     db = MockDB()
     _seed_languages(db)
     # A Bughotu 4-gram present in the draft AND indexed in Bughotu phrase_index.
-    db.seed("phrase_index", [
-        _phrase_doc("bughotu", "na tent na meeting", df=2, min_word_df=30, locations=[
-            {"book_code": "exodus", "chapter": 27, "verse": 21},
-        ]),
-    ])
-    db.seed("bible_texts", [
-        _bt("bughotu", "exodus", 27, 21, "buq-verified-text", verified=True),
-    ])
+    db.seed(
+        "phrase_index",
+        [
+            _phrase_doc(
+                "bughotu",
+                "na tent na meeting",
+                df=2,
+                min_word_df=30,
+                locations=[
+                    {"book_code": "exodus", "chapter": 27, "verse": 21},
+                ],
+            ),
+        ],
+    )
+    db.seed(
+        "bible_texts",
+        [
+            _bt("bughotu", "exodus", 27, 21, "buq-verified-text", verified=True),
+        ],
+    )
 
     result = await get_phrase_context(
         db,
@@ -128,23 +155,39 @@ async def test_self_reference_excluded():
     """
     db = MockDB()
     _seed_languages(db)
-    db.seed("phrase_index", [
-        _phrase_doc("english", "a b c d", df=3, min_word_df=10, locations=[
-            {"book_code": "leviticus", "chapter": 1, "verse": 1},  # self-ref
-            {"book_code": "leviticus", "chapter": 2, "verse": 1},
-        ]),
-    ])
-    db.seed("bible_texts", [
-        _bt("english", "leviticus", 1, 1, "self-ref-text", base=True),
-        _bt("english", "leviticus", 2, 1, "other-text", base=True),
-    ])
+    db.seed(
+        "phrase_index",
+        [
+            _phrase_doc(
+                "english",
+                "a b c d",
+                df=3,
+                min_word_df=10,
+                locations=[
+                    {"book_code": "leviticus", "chapter": 1, "verse": 1},  # self-ref
+                    {"book_code": "leviticus", "chapter": 2, "verse": 1},
+                ],
+            ),
+        ],
+    )
+    db.seed(
+        "bible_texts",
+        [
+            _bt("english", "leviticus", 1, 1, "self-ref-text", base=True),
+            _bt("english", "leviticus", 2, 1, "other-text", base=True),
+        ],
+    )
 
     result = await get_phrase_context(
-        db, language_code="english", text="a b c d filler",
-        book_code="leviticus", chapter=1, verse=1,
+        db,
+        language_code="english",
+        text="a b c d filler",
+        book_code="leviticus",
+        chapter=1,
+        verse=1,
     )
     locs = result["phrases"][0]["locations"]
-    keys = [(l["book_code"], l["chapter"], l["verse"]) for l in locs]
+    keys = [(loc["book_code"], loc["chapter"], loc["verse"]) for loc in locs]
     assert ("leviticus", 1, 1) not in keys
     assert ("leviticus", 2, 1) in keys
 
@@ -155,7 +198,9 @@ async def test_partial_self_ref_raises_tool_error():
     db = MockDB()
     _seed_languages(db)
     result = await get_phrase_context(
-        db, language_code="english", text="a b c d",
+        db,
+        language_code="english",
+        text="a b c d",
         book_code="leviticus",  # chapter/verse missing
     )
     assert "error" in result
@@ -170,14 +215,26 @@ async def test_uppercase_language_code_normalized():
     """
     db = MockDB()
     _seed_languages(db)
-    db.seed("phrase_index", [
-        _phrase_doc("bughotu", "na na na na", df=2, min_word_df=5, locations=[
-            {"book_code": "genesis", "chapter": 1, "verse": 1},
-        ]),
-    ])
-    db.seed("bible_texts", [
-        _bt("bughotu", "genesis", 1, 1, "buq-text", verified=True),
-    ])
+    db.seed(
+        "phrase_index",
+        [
+            _phrase_doc(
+                "bughotu",
+                "na na na na",
+                df=2,
+                min_word_df=5,
+                locations=[
+                    {"book_code": "genesis", "chapter": 1, "verse": 1},
+                ],
+            ),
+        ],
+    )
+    db.seed(
+        "bible_texts",
+        [
+            _bt("bughotu", "genesis", 1, 1, "buq-text", verified=True),
+        ],
+    )
 
     upper = await get_phrase_context(db, "Bughotu", "na na na na extra")
     lower = await get_phrase_context(db, "bughotu", "na na na na extra")
@@ -192,15 +249,27 @@ async def test_unverified_included_for_base_language():
     """
     db = MockDB()
     _seed_languages(db)
-    db.seed("phrase_index", [
-        _phrase_doc("english", "a b c d", df=1, min_word_df=10, locations=[
-            {"book_code": "genesis", "chapter": 1, "verse": 1},
-        ]),
-    ])
+    db.seed(
+        "phrase_index",
+        [
+            _phrase_doc(
+                "english",
+                "a b c d",
+                df=1,
+                min_word_df=10,
+                locations=[
+                    {"book_code": "genesis", "chapter": 1, "verse": 1},
+                ],
+            ),
+        ],
+    )
     # English base — no human_verified field.
-    db.seed("bible_texts", [
-        _bt("english", "genesis", 1, 1, "english-text", base=True),
-    ])
+    db.seed(
+        "bible_texts",
+        [
+            _bt("english", "genesis", 1, 1, "english-text", base=True),
+        ],
+    )
 
     result = await get_phrase_context(db, "english", "a b c d filler")
     assert result["phrases"][0]["locations"][0]["text"] == "english-text"
@@ -211,21 +280,42 @@ async def test_min_word_df_max_filter_honored():
     """Phrases above min_word_df_max are filtered out."""
     db = MockDB()
     _seed_languages(db)
-    db.seed("phrase_index", [
-        _phrase_doc("english", "a b c d", df=2, min_word_df=50, locations=[
-            {"book_code": "genesis", "chapter": 1, "verse": 1},
-        ]),
-        _phrase_doc("english", "e f g h", df=2, min_word_df=500, locations=[
-            {"book_code": "genesis", "chapter": 1, "verse": 2},
-        ]),
-    ])
-    db.seed("bible_texts", [
-        _bt("english", "genesis", 1, 1, "kept", base=True),
-        _bt("english", "genesis", 1, 2, "filtered", base=True),
-    ])
+    db.seed(
+        "phrase_index",
+        [
+            _phrase_doc(
+                "english",
+                "a b c d",
+                df=2,
+                min_word_df=50,
+                locations=[
+                    {"book_code": "genesis", "chapter": 1, "verse": 1},
+                ],
+            ),
+            _phrase_doc(
+                "english",
+                "e f g h",
+                df=2,
+                min_word_df=500,
+                locations=[
+                    {"book_code": "genesis", "chapter": 1, "verse": 2},
+                ],
+            ),
+        ],
+    )
+    db.seed(
+        "bible_texts",
+        [
+            _bt("english", "genesis", 1, 1, "kept", base=True),
+            _bt("english", "genesis", 1, 2, "filtered", base=True),
+        ],
+    )
 
     result = await get_phrase_context(
-        db, "english", "a b c d e f g h filler", min_word_df_max=200,
+        db,
+        "english",
+        "a b c d e f g h filler",
+        min_word_df_max=200,
     )
     phrases = [p["phrase"] for p in result["phrases"]]
     assert "a b c d" in phrases
@@ -237,17 +327,28 @@ async def test_max_locations_per_phrase_cap_honored():
     """Locations are trimmed to max_locations_per_phrase."""
     db = MockDB()
     _seed_languages(db)
-    db.seed("phrase_index", [
-        _phrase_doc("english", "a b c d", df=5, min_word_df=10, locations=[
-            {"book_code": "genesis", "chapter": 1, "verse": i} for i in range(1, 6)
-        ]),
-    ])
-    db.seed("bible_texts", [
-        _bt("english", "genesis", 1, i, f"text-{i}", base=True) for i in range(1, 6)
-    ])
+    db.seed(
+        "phrase_index",
+        [
+            _phrase_doc(
+                "english",
+                "a b c d",
+                df=5,
+                min_word_df=10,
+                locations=[{"book_code": "genesis", "chapter": 1, "verse": i} for i in range(1, 6)],
+            ),
+        ],
+    )
+    db.seed(
+        "bible_texts",
+        [_bt("english", "genesis", 1, i, f"text-{i}", base=True) for i in range(1, 6)],
+    )
 
     result = await get_phrase_context(
-        db, "english", "a b c d filler", max_locations_per_phrase=2,
+        db,
+        "english",
+        "a b c d filler",
+        max_locations_per_phrase=2,
     )
     assert len(result["phrases"][0]["locations"]) == 2
 
@@ -257,20 +358,40 @@ async def test_phrase_ordering_by_min_word_df_asc_then_df_desc():
     """Ordered by min_word_df ascending, df descending as tie-break."""
     db = MockDB()
     _seed_languages(db)
-    db.seed("phrase_index", [
-        _phrase_doc("english", "p1 x x x", df=3, min_word_df=100,
-                    locations=[{"book_code": "genesis", "chapter": 1, "verse": 1}]),
-        _phrase_doc("english", "p2 y y y", df=5, min_word_df=50,
-                    locations=[{"book_code": "genesis", "chapter": 1, "verse": 2}]),
-        _phrase_doc("english", "p3 z z z", df=10, min_word_df=50,
-                    locations=[{"book_code": "genesis", "chapter": 1, "verse": 3}]),
-    ])
-    db.seed("bible_texts", [
-        _bt("english", "genesis", 1, i, f"t{i}", base=True) for i in range(1, 4)
-    ])
+    db.seed(
+        "phrase_index",
+        [
+            _phrase_doc(
+                "english",
+                "p1 x x x",
+                df=3,
+                min_word_df=100,
+                locations=[{"book_code": "genesis", "chapter": 1, "verse": 1}],
+            ),
+            _phrase_doc(
+                "english",
+                "p2 y y y",
+                df=5,
+                min_word_df=50,
+                locations=[{"book_code": "genesis", "chapter": 1, "verse": 2}],
+            ),
+            _phrase_doc(
+                "english",
+                "p3 z z z",
+                df=10,
+                min_word_df=50,
+                locations=[{"book_code": "genesis", "chapter": 1, "verse": 3}],
+            ),
+        ],
+    )
+    db.seed(
+        "bible_texts", [_bt("english", "genesis", 1, i, f"t{i}", base=True) for i in range(1, 4)]
+    )
 
     result = await get_phrase_context(
-        db, "english", "p1 x x x p2 y y y p3 z z z filler",
+        db,
+        "english",
+        "p1 x x x p2 y y y p3 z z z filler",
     )
     phrases = [p["phrase"] for p in result["phrases"]]
     # min_word_df=50 group first, tie-broken by df desc (10 > 5), then 100.
@@ -285,18 +406,33 @@ async def test_empty_locations_phrase_dropped():
     """
     db = MockDB()
     _seed_languages(db)
-    db.seed("phrase_index", [
-        _phrase_doc("english", "a b c d", df=2, min_word_df=10, locations=[
-            {"book_code": "genesis", "chapter": 1, "verse": 1},
-        ]),
-    ])
-    db.seed("bible_texts", [
-        # Only unverified target text exists → verified-only filter drops it.
-        _bt("bughotu", "genesis", 1, 1, "unverified", verified=False),
-    ])
+    db.seed(
+        "phrase_index",
+        [
+            _phrase_doc(
+                "english",
+                "a b c d",
+                df=2,
+                min_word_df=10,
+                locations=[
+                    {"book_code": "genesis", "chapter": 1, "verse": 1},
+                ],
+            ),
+        ],
+    )
+    db.seed(
+        "bible_texts",
+        [
+            # Only unverified target text exists → verified-only filter drops it.
+            _bt("bughotu", "genesis", 1, 1, "unverified", verified=False),
+        ],
+    )
 
     result = await get_phrase_context(
-        db, "english", "a b c d filler", location_text_language="bughotu",
+        db,
+        "english",
+        "a b c d filler",
+        location_text_language="bughotu",
     )
     assert result["phrases"] == []
 

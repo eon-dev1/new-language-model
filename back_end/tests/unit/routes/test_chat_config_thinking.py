@@ -15,8 +15,9 @@ Isolation: monkeypatch redirects CONFIG_DIR and CONFIG_FILE to tmp_path so this
 test never touches the real ~/.nlm/chat_config.json. Safe for parallel runs.
 """
 
-import shared.chat_config as cfg_mod
 from fastapi.testclient import TestClient
+
+import shared.chat_config as cfg_mod
 from main import app
 
 client = TestClient(app, base_url="http://localhost")

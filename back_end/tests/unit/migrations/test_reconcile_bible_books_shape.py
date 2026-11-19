@@ -11,8 +11,8 @@ Covers:
 """
 
 import uuid
+from collections.abc import AsyncGenerator
 from datetime import datetime
-from typing import AsyncGenerator
 
 import pytest
 import pytest_asyncio
@@ -22,15 +22,11 @@ from migrations.reconcile_bible_books_shape import run
 
 
 @pytest_asyncio.fixture
-async def clean_recon_language(connected_db) -> AsyncGenerator[str, None]:
+async def clean_recon_language(connected_db) -> AsyncGenerator[str]:
     """Provide a unique language_code and clean its docs before and after."""
     db = connected_db.get_database()
-    await db[Collection.BIBLE_TEXTS].delete_many(
-        {"language_code": {"$regex": "^test_recon_"}}
-    )
-    await db[Collection.BIBLE_BOOKS].delete_many(
-        {"language_code": {"$regex": "^test_recon_"}}
-    )
+    await db[Collection.BIBLE_TEXTS].delete_many({"language_code": {"$regex": "^test_recon_"}})
+    await db[Collection.BIBLE_BOOKS].delete_many({"language_code": {"$regex": "^test_recon_"}})
     lang = f"test_recon_{uuid.uuid4().hex[:8]}"
     yield lang
     await db[Collection.BIBLE_TEXTS].delete_many({"language_code": lang})
@@ -97,9 +93,7 @@ async def _seed_legacy_bible_books_doc(
 
 async def _get_bible_books_doc(connected_db, lang: str, book_code: str) -> dict:
     db = connected_db.get_database()
-    doc = await db[Collection.BIBLE_BOOKS].find_one(
-        {"language_code": lang, "book_code": book_code}
-    )
+    doc = await db[Collection.BIBLE_BOOKS].find_one({"language_code": lang, "book_code": book_code})
     assert doc is not None, f"No bible_books doc for {lang}/{book_code}"
     return doc
 
@@ -111,9 +105,7 @@ class TestPass1ResyncFromTexts:
     ):
         lang = clean_recon_language
         await _seed_bible_texts(connected_db, lang, "ruth", [(1, 22), (2, 23)])
-        await _seed_legacy_bible_books_doc(
-            connected_db, lang, "ruth", "Ruth", [(1, 22), (2, 23)]
-        )
+        await _seed_legacy_bible_books_doc(connected_db, lang, "ruth", "Ruth", [(1, 22), (2, 23)])
 
         await run(apply=True)
 
@@ -200,9 +192,7 @@ class TestPass2OrphanRebuild:
         """book_name not in BIBLE_CHAPTER_VERSES must be skipped, not zeroed out."""
         lang = clean_recon_language
         bogus_book_name = f"not_a_real_book_{uuid.uuid4().hex[:6]}"
-        await _seed_legacy_bible_books_doc(
-            connected_db, lang, "xyz", bogus_book_name, [(1, 5)]
-        )
+        await _seed_legacy_bible_books_doc(connected_db, lang, "xyz", bogus_book_name, [(1, 5)])
 
         with caplog.at_level("WARNING"):
             await run(apply=True)

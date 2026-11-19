@@ -15,9 +15,9 @@ import time
 from pathlib import Path
 
 import pytest
+from pymongo import MongoClient
 
 from db_connector.settings import MongoDBSettings
-from pymongo import MongoClient
 
 pytestmark = pytest.mark.integration
 
@@ -51,10 +51,21 @@ def _port_open(port: int) -> bool:
 def _spawn_auth_mongod(port: int, db_path: Path) -> subprocess.Popen:
     db_path.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(
-        [str(_bin("mongod")), "--port", str(port), "--dbpath", str(db_path), "--bind_ip", "127.0.0.1", "--auth"],
+        [
+            str(_bin("mongod")),
+            "--port",
+            str(port),
+            "--dbpath",
+            str(db_path),
+            "--bind_ip",
+            "127.0.0.1",
+            "--auth",
+        ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        env={**os.environ, "GLIBC_TUNABLES": "glibc.pthread.rseq=0"} if sys.platform == "linux" else {**os.environ},
+        env={**os.environ, "GLIBC_TUNABLES": "glibc.pthread.rseq=0"}
+        if sys.platform == "linux"
+        else {**os.environ},
     )
     for _ in range(30):
         if proc.poll() is not None:
@@ -88,7 +99,9 @@ async def test_backup_against_auth_instance_does_not_leak_password(tmp_path, cap
         anon = f"mongodb://127.0.0.1:{port}/?authSource=admin"
         with MongoClient(anon, serverSelectionTimeoutMS=5000, directConnection=True) as client:
             # Localhost exception: create privileged, then demote to readWrite.
-            client.admin.command("createUser", _APP_USER, pwd=_PASSWORD, roles=["userAdminAnyDatabase"])
+            client.admin.command(
+                "createUser", _APP_USER, pwd=_PASSWORD, roles=["userAdminAnyDatabase"]
+            )
 
         authed = f"mongodb://{_APP_USER}:{_PASSWORD}@127.0.0.1:{port}/?authSource=admin"
         with MongoClient(authed, serverSelectionTimeoutMS=5000, directConnection=True) as client:
@@ -102,7 +115,9 @@ async def test_backup_against_auth_instance_does_not_leak_password(tmp_path, cap
         out_dir = tmp_path / "backups"
         out_dir.mkdir()
         with caplog.at_level("INFO"):
-            response = await backup_database(BackupRequest(output_dir=str(out_dir)), settings=settings)
+            response = await backup_database(
+                BackupRequest(output_dir=str(out_dir)), settings=settings
+            )
 
         assert response.success
         assert _PASSWORD not in response.backup_dir

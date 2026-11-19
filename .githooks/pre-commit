@@ -2,3 +2,14 @@
 set -euo pipefail
 ci/secrets_detector/secret-scan-staged.sh
 ci/machine_path_check.sh --cached
+
+# Lint and formatting. These check the working tree, not the staged content, so
+# with a partially staged commit they can fail on files that aren't being committed.
+# Config lives in pyproject.toml ([tool.ruff]).
+command -v uv >/dev/null 2>&1 || {
+  echo "ERROR: uv not installed — cannot run ruff. See README.md for setup." >&2
+  echo "(Deliberate bypass, use with care: git commit --no-verify)" >&2
+  exit 1
+}
+uv run ruff check
+uv run ruff format --check

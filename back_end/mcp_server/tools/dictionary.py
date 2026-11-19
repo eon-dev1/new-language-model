@@ -11,7 +11,7 @@ One doc per language with entries embedded.
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import ValidationError
@@ -91,9 +91,7 @@ async def list_dictionary_entries(
     doc = await _get_dictionary_doc(db, language_code)
 
     if doc is None:
-        return success_response(
-            {"entries": [], "total": 0, "offset": offset, "limit": limit}
-        )
+        return success_response({"entries": [], "total": 0, "offset": offset, "limit": limit})
 
     entries = doc.get("entries", [])
 
@@ -112,9 +110,7 @@ async def list_dictionary_entries(
     # Apply pagination
     entries = entries[offset : offset + limit]
 
-    return success_response(
-        {"entries": entries, "total": total, "offset": offset, "limit": limit}
-    )
+    return success_response({"entries": entries, "total": total, "offset": offset, "limit": limit})
 
 
 async def get_dictionary_entry(
@@ -246,9 +242,7 @@ async def upsert_dictionary_entries(
             # The single most common real-world failure: a model sends an extra key
             # (CreateEntryRequest is extra="forbid"), so log exactly which fields
             # Pydantic objected to rather than only that "validation failed".
-            rejected_fields = [
-                ".".join(str(p) for p in err.get("loc", ())) for err in e.errors()
-            ]
+            rejected_fields = [".".join(str(p) for p in err.get("loc", ())) for err in e.errors()]
             logger.warning(
                 f"upsert REJECTED at pydantic validation: {_entry_debug_summary(entry)} "
                 f"rejected_fields={rejected_fields} error_types="
@@ -271,7 +265,7 @@ async def upsert_dictionary_entries(
 
     if doc is None:
         # Create new dictionary document with entries
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         for entry in entries:
             entry["created_at"] = now
             entry["updated_at"] = now
@@ -294,9 +288,7 @@ async def upsert_dictionary_entries(
             f"upsert DONE (new doc) language={language_code!r} "
             f"created={len(entries)} updated=0 total={len(entries)}"
         )
-        return success_response(
-            {"created": len(entries), "updated": 0, "total": len(entries)}
-        )
+        return success_response({"created": len(entries), "updated": 0, "total": len(entries)})
 
     # Build word→index lookup for O(n+m) performance
     existing_entries = doc.get("entries", [])
@@ -310,7 +302,7 @@ async def upsert_dictionary_entries(
 
     created = 0
     updated = 0
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     logger.info(
         f"upsert branch=EXISTING_DOC _id={doc['_id']!r} "
@@ -362,15 +354,12 @@ async def upsert_dictionary_entries(
 
     await _sync_word_index_flags(db, language_code, entries)
     logger.info(
-        f"upsert DONE language={language_code!r} "
-        f"created={created} updated={updated} total={total}"
+        f"upsert DONE language={language_code!r} created={created} updated={updated} total={total}"
     )
     return success_response({"created": created, "updated": updated, "total": total})
 
 
-async def _sync_word_index_flags(
-    db, language_code: str, entries: list[dict[str, Any]]
-) -> None:
+async def _sync_word_index_flags(db, language_code: str, entries: list[dict[str, Any]]) -> None:
     """Update word index in_dictionary flags after dictionary entries are saved."""
     try:
         word_index_col = db.get_collection(Collection.WORD_INDEX)

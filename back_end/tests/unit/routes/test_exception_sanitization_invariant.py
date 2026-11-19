@@ -23,6 +23,7 @@ sensitive data reaching a response (e.g. subprocess stderr in
 routes/db_backup.py) — that is what the dedicated test in test_db_backup.py
 guards.
 """
+
 import ast
 from pathlib import Path
 
@@ -43,7 +44,15 @@ LOGGER_NAME = "logger"
 
 # Transparent to the "does e flow into a safe sink" climb: f-string plumbing
 # and simple literal containers, not sinks in their own right.
-_TRANSPARENT = (ast.JoinedStr, ast.FormattedValue, ast.keyword, ast.Dict, ast.List, ast.Tuple, ast.Starred)
+_TRANSPARENT = (
+    ast.JoinedStr,
+    ast.FormattedValue,
+    ast.keyword,
+    ast.Dict,
+    ast.List,
+    ast.Tuple,
+    ast.Starred,
+)
 
 
 def _iter_py_files(paths):
@@ -64,7 +73,11 @@ def _catches_provider_config_error(handler: ast.ExceptHandler) -> bool:
 
 def _is_logger_call(call: ast.Call) -> bool:
     func = call.func
-    return isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == LOGGER_NAME
+    return (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id == LOGGER_NAME
+    )
 
 
 def _is_safe_call(call: ast.Call, name_node: ast.Name) -> bool:
@@ -140,10 +153,14 @@ def _scan_source(source: str, label: str) -> list[str]:
         if _catches_provider_config_error(node):
             continue
         bound = node.name
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Name) and sub.id == bound and isinstance(sub.ctx, ast.Load):
-                if not _is_safe_use(sub, parents):
-                    violations.append(f"{label}:{sub.lineno}")
+        violations.extend(
+            f"{label}:{sub.lineno}"
+            for sub in ast.walk(node)
+            if isinstance(sub, ast.Name)
+            and sub.id == bound
+            and isinstance(sub.ctx, ast.Load)
+            and not _is_safe_use(sub, parents)
+        )
 
     return violations
 
@@ -156,8 +173,8 @@ def _scan_file(path: Path) -> list[str]:
 # The scan below only asserts the tree is clean, so a future change that made the
 # rule permissive would still pass it — these are what catch that.
 _LEAKS = [
-    'raise api_error(f"Fetch {e}", e)',   # e rides `operation` into the response detail
-    'yield str(e)',
+    'raise api_error(f"Fetch {e}", e)',  # e rides `operation` into the response detail
+    "yield str(e)",
     'yield f"boom {e}"',
     'return {"error": repr(e)}',
 ]
@@ -165,12 +182,12 @@ _LEAKS = [
 _SAFE = [
     'raise api_error("Fetch", e)',
     'raise api_error("Fetch", e=e)',
-    'raise api_error(f"Fetch {language}", e)',   # interpolates context, not the exception
-    'logger.error(f"boom {e}")',                 # log is a server-side sink
+    'raise api_error(f"Fetch {language}", e)',  # interpolates context, not the exception
+    'logger.error(f"boom {e}")',  # log is a server-side sink
     'logger.exception("boom")',
     'raise ValueError("x") from e',
-    'name = type(e).__name__',
-    'msg = e.message',
+    "name = type(e).__name__",
+    "msg = e.message",
 ]
 
 
@@ -189,7 +206,7 @@ def test_rule_allows_safe_forms(body):
 
 
 def test_rule_exempts_provider_config_error_handlers():
-    source = 'try:\n    pass\nexcept ProviderConfigError as e:\n    yield str(e)\n'
+    source = "try:\n    pass\nexcept ProviderConfigError as e:\n    yield str(e)\n"
     assert not _scan_source(source, "<probe>")
 
 
@@ -200,6 +217,5 @@ def test_exception_text_does_not_leak_from_except_handlers():
 
     assert not violations, (
         "Bound exception object flows into an unsafe sink (raw exception text "
-        "may leak into an HTTP response, SSE event, or LLM tool_result):\n"
-        + "\n".join(violations)
+        "may leak into an HTTP response, SSE event, or LLM tool_result):\n" + "\n".join(violations)
     )

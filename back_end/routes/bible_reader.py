@@ -8,22 +8,27 @@ Provides endpoints to:
 """
 
 import asyncio
-import re
-
-from fastapi import APIRouter, HTTPException, Path, Query, Depends
-from pydantic import BaseModel
-from typing import List, Optional
-from datetime import datetime, timezone
 import logging
+import re
+from datetime import UTC, datetime
 
-from db_connector.connection import MongoDBConnector, get_mongodb_connector
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from pydantic import BaseModel
+
 from constants import Collection
-from utils.word_index.builder import build_word_index
+from db_connector.connection import MongoDBConnector, get_mongodb_connector
 from utils.phrase_index import scheduler as phrase_index_scheduler
-from .dependencies import get_db, api_error
+from utils.word_index.builder import build_word_index
+
+from .dependencies import api_error, get_db
 
 # Lock to prevent concurrent word index rebuilds
 _rebuild_lock = asyncio.Lock()
+
+# The event loop holds only a weak reference to running tasks, so a
+# fire-and-forget task with no other reference can be garbage-collected
+# mid-run. Each task removes itself from this set when it finishes.
+_background_tasks: set[asyncio.Task] = set()
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -31,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 class VerseData(BaseModel):
     """Individual verse with paired English and translation text."""
+
     verse: int
     english_text: str
     translated_text: str
@@ -39,20 +45,23 @@ class VerseData(BaseModel):
 
 class ChapterResponse(BaseModel):
     """Response containing all verses for a chapter."""
+
     language_code: str
     book_code: str
     chapter: int
-    verses: List[VerseData]
+    verses: list[VerseData]
     count: int
 
 
 class VerifyVerseRequest(BaseModel):
     """Request to update verse verification status."""
+
     human_verified: bool
 
 
 class VerifyVerseResponse(BaseModel):
     """Response confirming verification update."""
+
     success: bool
     language_code: str
     book_code: str
@@ -63,11 +72,13 @@ class VerifyVerseResponse(BaseModel):
 
 class UpdateVerseTextRequest(BaseModel):
     """Request to update verse translated text."""
+
     translated_text: str
 
 
 class UpdateVerseTextResponse(BaseModel):
     """Response confirming verse text update."""
+
     success: bool
     language_code: str
     book_code: str
@@ -82,7 +93,7 @@ async def get_chapter_verses(
     language: str = Path(..., description="Language code (e.g., 'kope', 'french')"),
     book_code: str = Path(..., description="Book code (e.g., 'GEN', 'MAT')"),
     chapter: int = Path(..., ge=1, description="Chapter number"),
-    db: MongoDBConnector = Depends(get_db)
+    db: MongoDBConnector = Depends(get_db),
 ) -> ChapterResponse:
     """
     Fetch all verses for a specific chapter with both English and translated text.
@@ -103,7 +114,7 @@ async def get_chapter_verses(
     """
     try:
         # Normalize language code
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
         # Normalize book code - preserve case as stored
         normalized_book_code = book_code.strip()
 
@@ -117,7 +128,7 @@ async def get_chapter_verses(
                 "book_code": normalized_book_code,
                 "chapter": chapter,
             },
-            {"_id": 0, "verse": 1, "english_text": 1}
+            {"_id": 0, "verse": 1, "english_text": 1},
         ).sort("verse", 1)
 
         english_verses = {}
@@ -131,18 +142,20 @@ async def get_chapter_verses(
                 "book_code": normalized_book_code,
                 "chapter": chapter,
             },
-            {"_id": 0, "verse": 1, "translated_text": 1, "human_verified": 1}
+            {"_id": 0, "verse": 1, "translated_text": 1, "human_verified": 1},
         ).sort("verse", 1)
 
         verses = []
         async for doc in target_cursor:
             verse_num = doc["verse"]
-            verses.append(VerseData(
-                verse=verse_num,
-                english_text=english_verses.get(verse_num, ""),
-                translated_text=doc.get("translated_text", ""),
-                human_verified=doc.get("human_verified", False)
-            ))
+            verses.append(
+                VerseData(
+                    verse=verse_num,
+                    english_text=english_verses.get(verse_num, ""),
+                    translated_text=doc.get("translated_text", ""),
+                    human_verified=doc.get("human_verified", False),
+                )
+            )
 
         # If no translation exists, fall back to English-only
         if not verses and english_verses:
@@ -163,33 +176,37 @@ async def get_chapter_verses(
         if not verses:
             raise HTTPException(
                 status_code=404,
-                detail=f"No verses found for {language}/{book_code} chapter {chapter}"
+                detail=f"No verses found for {language}/{book_code} chapter {chapter}",
             )
 
-        logger.info(f"Retrieved {len(verses)} verses for {language_code}/{normalized_book_code} chapter {chapter}")
+        logger.info(
+            f"Retrieved {len(verses)} verses for {language_code}/{normalized_book_code} chapter {chapter}"
+        )
 
         return ChapterResponse(
             language_code=language_code,
             book_code=normalized_book_code,
             chapter=chapter,
             verses=verses,
-            count=len(verses)
+            count=len(verses),
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Fetch verses for {language}/{book_code}/{chapter}", e)
+        raise api_error(f"Fetch verses for {language}/{book_code}/{chapter}", e) from e
 
 
-@router.patch("/verses/{language}/{book_code}/{chapter}/{verse}/verify", response_model=VerifyVerseResponse)
+@router.patch(
+    "/verses/{language}/{book_code}/{chapter}/{verse}/verify", response_model=VerifyVerseResponse
+)
 async def update_verse_verification(
     language: str = Path(..., description="Language code"),
     book_code: str = Path(..., description="Book code"),
     chapter: int = Path(..., ge=1, description="Chapter number"),
     verse: int = Path(..., ge=1, description="Verse number"),
     request: VerifyVerseRequest = ...,
-    db: MongoDBConnector = Depends(get_db)
+    db: MongoDBConnector = Depends(get_db),
 ) -> VerifyVerseResponse:
     """
     Update the human_verified status for a specific verse.
@@ -209,7 +226,7 @@ async def update_verse_verification(
     """
     try:
         # Normalize language code
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
         normalized_book_code = book_code.strip()
 
         database = db.get_database()
@@ -225,15 +242,14 @@ async def update_verse_verification(
             {
                 "$set": {
                     "human_verified": request.human_verified,
-                    "updated_at": datetime.now(timezone.utc)
+                    "updated_at": datetime.now(UTC),
                 }
-            }
+            },
         )
 
         if result.matched_count == 0:
             raise HTTPException(
-                status_code=404,
-                detail=f"Verse not found: {language}/{book_code} {chapter}:{verse}"
+                status_code=404, detail=f"Verse not found: {language}/{book_code} {chapter}:{verse}"
             )
 
         # Update verses_verified count in language document
@@ -241,10 +257,12 @@ async def update_verse_verification(
         increment = 1 if request.human_verified else -1
         await languages_col.update_one(
             {"language_code": language_code},
-            {"$inc": {"translation_stats.verses_verified": increment}}
+            {"$inc": {"translation_stats.verses_verified": increment}},
         )
 
-        logger.info(f"Updated verification for {language_code}/{normalized_book_code} {chapter}:{verse} to {request.human_verified}")
+        logger.info(
+            f"Updated verification for {language_code}/{normalized_book_code} {chapter}:{verse} to {request.human_verified}"
+        )
 
         # Schedule a debounced phrase_index rebuild. English short-circuits
         # inside schedule(); no-op for base language.
@@ -256,23 +274,27 @@ async def update_verse_verification(
             book_code=normalized_book_code,
             chapter=chapter,
             verse=verse,
-            human_verified=request.human_verified
+            human_verified=request.human_verified,
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Update verification for {language}/{book_code} {chapter}:{verse}", e)
+        raise api_error(
+            f"Update verification for {language}/{book_code} {chapter}:{verse}", e
+        ) from e
 
 
-@router.put("/verses/{language}/{book_code}/{chapter}/{verse}", response_model=UpdateVerseTextResponse)
+@router.put(
+    "/verses/{language}/{book_code}/{chapter}/{verse}", response_model=UpdateVerseTextResponse
+)
 async def update_verse_text(
     language: str = Path(..., description="Language code"),
     book_code: str = Path(..., description="Book code"),
     chapter: int = Path(..., ge=1, description="Chapter number"),
     verse: int = Path(..., ge=1, description="Verse number"),
     request: UpdateVerseTextRequest = ...,
-    db: MongoDBConnector = Depends(get_db)
+    db: MongoDBConnector = Depends(get_db),
 ) -> UpdateVerseTextResponse:
     """
     Update the translated text for a specific verse.
@@ -295,7 +317,7 @@ async def update_verse_text(
     """
     try:
         # Normalize language code
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
         normalized_book_code = book_code.strip()
 
         raw_text = request.translated_text or ""
@@ -307,7 +329,7 @@ async def update_verse_text(
         database = db.get_database()
         bible_texts = database[Collection.BIBLE_TEXTS]
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         await bible_texts.update_one(
             {
                 "language_code": language_code,
@@ -340,7 +362,9 @@ async def update_verse_text(
                 except Exception as e:
                     logger.warning(f"Word index rebuild failed (non-fatal): {e}")
 
-        asyncio.create_task(_rebuild())
+        rebuild_task = asyncio.create_task(_rebuild())
+        _background_tasks.add(rebuild_task)
+        rebuild_task.add_done_callback(_background_tasks.discard)
 
         # Schedule a debounced phrase_index rebuild. English short-circuits
         # inside schedule(); no-op for base language.
@@ -359,21 +383,23 @@ async def update_verse_text(
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Update text for {language}/{book_code} {chapter}:{verse}", e)
+        raise api_error(f"Update text for {language}/{book_code} {chapter}:{verse}", e) from e
 
 
 class VerseSearchResult(BaseModel):
     """Single verse result from a cross-book text search."""
+
     book_code: str
     chapter: int
     verse: int
     english_text: str
-    translated_text: Optional[str]
+    translated_text: str | None
 
 
 class VerseSearchResponse(BaseModel):
     """Response for verse text search across all books."""
-    results: List[VerseSearchResult]
+
+    results: list[VerseSearchResult]
     count: int
     query: str
 
@@ -383,7 +409,7 @@ async def search_bible_verses(
     language: str = Path(..., description="Language code (e.g., 'kope')"),
     q: str = Query(..., min_length=2, max_length=200, description="Search query"),
     limit: int = Query(50, ge=1, le=200, description="Max results to return"),
-    db: MongoDBConnector = Depends(get_db)
+    db: MongoDBConnector = Depends(get_db),
 ) -> VerseSearchResponse:
     """
     Search verse text across all books in both English and the target language.
@@ -396,7 +422,7 @@ async def search_bible_verses(
     """
     try:
         # Inline normalization — matches every other handler in this file
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
 
         safe_q = re.escape(q)  # prevents 500 on regex metacharacter input (e.g. "[")
         regex_filter = {"$regex": safe_q, "$options": "i"}
@@ -410,7 +436,7 @@ async def search_bible_verses(
                 "language_code": "english",
                 "english_text": regex_filter,
             },
-            limit=limit
+            limit=limit,
         )
 
         # Query 2: Target language docs
@@ -419,7 +445,7 @@ async def search_bible_verses(
                 "language_code": language_code,
                 "translated_text": regex_filter,
             },
-            limit=limit
+            limit=limit,
         )
 
         # Merge by (book_code, chapter, verse) — lowercase book_code prevents
@@ -457,4 +483,4 @@ async def search_bible_verses(
         return VerseSearchResponse(results=merged, count=len(merged), query=q)
 
     except Exception as e:
-        raise api_error(f"Search verses for {language}", e)
+        raise api_error(f"Search verses for {language}", e) from e

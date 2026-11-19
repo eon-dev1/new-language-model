@@ -17,28 +17,27 @@ from shared.logging_setup import install_logging
 install_logging()
 
 # Import tool functions
-from mcp_server.tools.language import list_languages as _list_languages
-from mcp_server.tools.language import get_language_info as _get_language_info
-from mcp_server.tools.bible import list_bible_books as _list_bible_books
-from mcp_server.tools.bible import get_chapter as _get_chapter
 from mcp_server.tools.bible import get_bible_chunk as _get_bible_chunk
-from mcp_server.tools.bible import save_bible_batches as _save_bible_batches
+from mcp_server.tools.bible import get_chapter as _get_chapter
 from mcp_server.tools.bible import get_parallel_verses as _get_parallel_verses
-from mcp_server.tools.dictionary import list_dictionary_entries as _list_dictionary_entries
+from mcp_server.tools.bible import list_bible_books as _list_bible_books
+from mcp_server.tools.bible import save_bible_batches as _save_bible_batches
 from mcp_server.tools.dictionary import get_dictionary_entry as _get_dictionary_entry
+from mcp_server.tools.dictionary import list_dictionary_entries as _list_dictionary_entries
 from mcp_server.tools.dictionary import upsert_dictionary_entries as _upsert_dictionary_entries
-from mcp_server.tools.grammar import list_grammar_categories as _list_grammar_categories
 from mcp_server.tools.grammar import get_grammar_category as _get_grammar_category
+from mcp_server.tools.grammar import list_grammar_categories as _list_grammar_categories
 from mcp_server.tools.grammar import update_grammar_category as _update_grammar_category
+from mcp_server.tools.language import get_language_info as _get_language_info
+from mcp_server.tools.language import list_languages as _list_languages
+from mcp_server.tools.memories import list_correction_log as _list_correction_log
+from mcp_server.tools.memories import list_language_notes as _list_language_notes
+from mcp_server.tools.memories import search_correction_log as _search_correction_log
+from mcp_server.tools.memories import search_language_notes as _search_language_notes
+from mcp_server.tools.phrase_index import get_phrase_context as _get_phrase_context
+from mcp_server.tools.word_index import get_word_frequency_list as _get_word_frequency_list
 from mcp_server.tools.word_index import get_word_index as _get_word_index
 from mcp_server.tools.word_index import get_words_not_in_dictionary as _get_words_not_in_dictionary
-from mcp_server.tools.word_index import get_word_frequency_list as _get_word_frequency_list
-from mcp_server.tools.phrase_index import get_phrase_context as _get_phrase_context
-from mcp_server.tools.memories import list_language_notes as _list_language_notes
-from mcp_server.tools.memories import search_language_notes as _search_language_notes
-from mcp_server.tools.memories import list_correction_log as _list_correction_log
-from mcp_server.tools.memories import search_correction_log as _search_correction_log
-
 
 # Initialize MCP server
 mcp = FastMCP("nlm-database")
@@ -49,7 +48,7 @@ _db: MongoDBConnector | None = None
 
 async def get_db() -> MongoDBConnector:
     """Get database connector, initializing if needed."""
-    global _db
+    global _db  # noqa: PLW0603 -- one lazily created connector per MCP server process
     if _db is None:
         connector = MongoDBConnector()
         await connector.connect()
@@ -151,9 +150,7 @@ async def get_bible_chunk(
     Or if save_to_file: {"saved_to": path, "record_count": N, "filename": str}
     """
     db = await get_db()
-    return await _get_bible_chunk(
-        db, language_code, book_code, offset, limit, save_to_file
-    )
+    return await _get_bible_chunk(db, language_code, book_code, offset, limit, save_to_file)
 
 
 @mcp.tool()
@@ -195,8 +192,7 @@ async def save_bible_batches(
     """
     db = await get_db()
     return await _save_bible_batches(
-        db, language_code, batch_size, batch_start, batch_end,
-        book_code, filename_prefix
+        db, language_code, batch_size, batch_start, batch_end, book_code, filename_prefix
     )
 
 
@@ -243,8 +239,7 @@ async def get_parallel_verses(
     """
     db = await get_db()
     return await _get_parallel_verses(
-        db, language_codes, book_code, chapter,
-        verse_start, verse_end, save_to_file
+        db, language_codes, book_code, chapter, verse_start, verse_end, save_to_file
     )
 
 
@@ -395,9 +390,7 @@ async def get_word_index(
     in_dictionary flag, first_seen location, and occurrence details.
     """
     db = await get_db()
-    return await _get_word_index(
-        db, language_code, word, include_occurrences, max_occurrences
-    )
+    return await _get_word_index(db, language_code, word, include_occurrences, max_occurrences)
 
 
 @mcp.tool()
@@ -482,8 +475,15 @@ async def get_phrase_context(
     """
     db = await get_db()
     return await _get_phrase_context(
-        db, language_code, text, location_text_language,
-        book_code, chapter, verse, min_word_df_max, max_locations_per_phrase,
+        db,
+        language_code,
+        text,
+        location_text_language,
+        book_code,
+        chapter,
+        verse,
+        min_word_df_max,
+        max_locations_per_phrase,
     )
 
 
@@ -584,8 +584,8 @@ if __name__ == "__main__":
 
     # Print to stderr (stdout is reserved for MCP JSON-RPC)
     tool_count = len(mcp._tool_manager._tools)
-    print(f"NLM Database MCP Server v0.1.0", file=sys.stderr)
+    print("NLM Database MCP Server v0.1.0", file=sys.stderr)
     print(f"Registered {tool_count} tools, waiting for client connection...", file=sys.stderr)
-    print(f"(Press Ctrl+C to stop)", file=sys.stderr)
+    print("(Press Ctrl+C to stop)", file=sys.stderr)
 
     mcp.run(transport="stdio")

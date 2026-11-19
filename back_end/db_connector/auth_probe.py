@@ -78,8 +78,7 @@ def verify_auth_enforced(settings: MongoDBSettings | None = None) -> None:
         raise
     else:
         raise AuthEnforcementError(
-            "MongoDB is not enforcing authentication. Refusing to start — "
-            "see README.md."
+            "MongoDB is not enforcing authentication. Refusing to start — see README.md."
         )
     finally:
         client.close()

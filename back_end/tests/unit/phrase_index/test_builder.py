@@ -4,15 +4,15 @@ Tests for utils/phrase_index/builder.py — invariants from source plan §4.1.
 Run with: pytest tests/unit/phrase_index/test_builder.py -v
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
 from utils.phrase_index.builder import (
-    build_phrase_index,
     MAX_LOCATIONS,
     N_PHRASE,
     PHRASE_MIN_DF,
+    build_phrase_index,
 )
 
 from .conftest import MockDB
@@ -47,10 +47,15 @@ async def test_p1_every_doc_df_ge_min():
     # each verse must NOT be emitted (df=1).
     v1 = "the quick brown fox jumps over the lazy dog"
     v2 = "why did the quick brown fox eat a large pizza"
-    _seed(db, "english", True, [
-        _verse("english", "genesis", 1, 1, v1, is_english=True),
-        _verse("english", "genesis", 1, 2, v2, is_english=True),
-    ])
+    _seed(
+        db,
+        "english",
+        True,
+        [
+            _verse("english", "genesis", 1, 1, v1, is_english=True),
+            _verse("english", "genesis", 1, 2, v2, is_english=True),
+        ],
+    )
 
     result = await build_phrase_index(db, "english")
 
@@ -65,10 +70,12 @@ async def test_p2_locations_length_and_no_dup_verses():
     """P2: len(locations) == min(df, MAX_LOCATIONS); no dup verse refs."""
     db = MockDB()
     # Phrase "a b c d" in 3 distinct verses.
-    _seed(db, "english", True, [
-        _verse("english", "genesis", 1, i, "a b c d e", is_english=True)
-        for i in range(1, 4)
-    ])
+    _seed(
+        db,
+        "english",
+        True,
+        [_verse("english", "genesis", 1, i, "a b c d e", is_english=True) for i in range(1, 4)],
+    )
 
     await build_phrase_index(db, "english")
     emitted = db.get_collection("phrase_index").docs
@@ -98,10 +105,15 @@ async def test_p2b_df_exact_past_cap():
     try:
         db = MockDB()
         # Same 4-gram in 7 distinct verses; cap is 5.
-        _seed(db, "english", True, [
-            _verse("english", "genesis", 1, i, "a b c d filler", is_english=True)
-            for i in range(1, 8)
-        ])
+        _seed(
+            db,
+            "english",
+            True,
+            [
+                _verse("english", "genesis", 1, i, "a b c d filler", is_english=True)
+                for i in range(1, 8)
+            ],
+        )
 
         await build_phrase_index(db, "english")
         emitted = db.get_collection("phrase_index").docs
@@ -120,10 +132,15 @@ async def test_p4_no_df_cap():
     """P4: no DF_CAP truncation — high-df phrases are kept."""
     db = MockDB()
     # 50 verses with the same 4-gram → df=50 emitted, not capped.
-    _seed(db, "english", True, [
-        _verse("english", "genesis", 1, i, "x y z w extra", is_english=True)
-        for i in range(1, 51)
-    ])
+    _seed(
+        db,
+        "english",
+        True,
+        [
+            _verse("english", "genesis", 1, i, "x y z w extra", is_english=True)
+            for i in range(1, 51)
+        ],
+    )
 
     await build_phrase_index(db, "english")
     emitted = db.get_collection("phrase_index").docs
@@ -141,11 +158,18 @@ async def test_p5_min_word_df_semantics():
     db = MockDB()
     # "the tent of meeting" recurs; "tent" and "meeting" are rare, "the" and
     # "of" are common. min_word_df should equal the rarest token's word_df.
-    _seed(db, "english", True, [
-        _verse("english", "genesis", 1, 1, "the tent of meeting was set up", is_english=True),
-        _verse("english", "genesis", 1, 2, "and the tent of meeting stood there", is_english=True),
-        _verse("english", "genesis", 1, 3, "the ark of the covenant", is_english=True),
-    ])
+    _seed(
+        db,
+        "english",
+        True,
+        [
+            _verse("english", "genesis", 1, 1, "the tent of meeting was set up", is_english=True),
+            _verse(
+                "english", "genesis", 1, 2, "and the tent of meeting stood there", is_english=True
+            ),
+            _verse("english", "genesis", 1, 3, "the ark of the covenant", is_english=True),
+        ],
+    )
 
     await build_phrase_index(db, "english")
     emitted = db.get_collection("phrase_index").docs
@@ -169,12 +193,18 @@ async def test_determinism_across_runs():
     order isn't preserved by Mongo under a unique index; the sort makes the
     comparison meaningful.
     """
+
     def make_db():
         db = MockDB()
-        _seed(db, "english", True, [
-            _verse("english", "genesis", 1, i, "a b c d e f g", is_english=True)
-            for i in range(1, 4)
-        ])
+        _seed(
+            db,
+            "english",
+            True,
+            [
+                _verse("english", "genesis", 1, i, "a b c d e f g", is_english=True)
+                for i in range(1, 4)
+            ],
+        )
         return db
 
     db1, db2 = make_db(), make_db()
@@ -198,14 +228,29 @@ async def test_idempotent_delete_only_target_language():
     """Rebuild deletes only target language_code; foreign-lang rows survive."""
     db = MockDB()
     # Pre-seed phrase_index with foreign-language rows.
-    db.seed("phrase_index", [
-        {"language_code": "french", "phrase": "le tent", "n": 2, "df": 5,
-         "min_word_df": 10, "locations": [], "last_rebuilt": datetime.now(timezone.utc)},
-    ])
-    _seed(db, "english", True, [
-        _verse("english", "genesis", 1, 1, "a b c d e", is_english=True),
-        _verse("english", "genesis", 1, 2, "a b c d f", is_english=True),
-    ])
+    db.seed(
+        "phrase_index",
+        [
+            {
+                "language_code": "french",
+                "phrase": "le tent",
+                "n": 2,
+                "df": 5,
+                "min_word_df": 10,
+                "locations": [],
+                "last_rebuilt": datetime.now(UTC),
+            },
+        ],
+    )
+    _seed(
+        db,
+        "english",
+        True,
+        [
+            _verse("english", "genesis", 1, 1, "a b c d e", is_english=True),
+            _verse("english", "genesis", 1, 2, "a b c d f", is_english=True),
+        ],
+    )
 
     await build_phrase_index(db, "english")
     remaining = db.get_collection("phrase_index").docs
@@ -218,12 +263,17 @@ async def test_no_short_verse_docs():
     Verses with < 4 tokens contribute no docs. Every emitted doc has n == 4.
     """
     db = MockDB()
-    _seed(db, "english", True, [
-        _verse("english", "genesis", 1, 1, "jesus wept", is_english=True),  # 2 tokens
-        _verse("english", "genesis", 1, 2, "jesus wept", is_english=True),
-        _verse("english", "genesis", 1, 3, "a b c d recurring", is_english=True),
-        _verse("english", "genesis", 1, 4, "a b c d recurring", is_english=True),
-    ])
+    _seed(
+        db,
+        "english",
+        True,
+        [
+            _verse("english", "genesis", 1, 1, "jesus wept", is_english=True),  # 2 tokens
+            _verse("english", "genesis", 1, 2, "jesus wept", is_english=True),
+            _verse("english", "genesis", 1, 3, "a b c d recurring", is_english=True),
+            _verse("english", "genesis", 1, 4, "a b c d recurring", is_english=True),
+        ],
+    )
 
     await build_phrase_index(db, "english")
     emitted = db.get_collection("phrase_index").docs
@@ -242,17 +292,22 @@ async def test_intra_verse_repeat_dedup():
     # "a b c d" appears twice in verse 1 (5-token overlap), then once in verse 2.
     # Actually, to appear twice within a single verse: "a b c d x a b c d" —
     # 4-grams starting at pos 0 and pos 5.
-    _seed(db, "english", True, [
-        _verse("english", "genesis", 1, 1, "a b c d x a b c d", is_english=True),
-        _verse("english", "genesis", 1, 2, "a b c d ending", is_english=True),
-    ])
+    _seed(
+        db,
+        "english",
+        True,
+        [
+            _verse("english", "genesis", 1, 1, "a b c d x a b c d", is_english=True),
+            _verse("english", "genesis", 1, 2, "a b c d ending", is_english=True),
+        ],
+    )
 
     await build_phrase_index(db, "english")
     emitted = db.get_collection("phrase_index").docs
     target = next(d for d in emitted if d["phrase"] == "a b c d")
     # 2 distinct verses, despite twice-in-verse-1.
     assert target["df"] == 2
-    keys = [(l["book_code"], l["chapter"], l["verse"]) for l in target["locations"]]
+    keys = [(loc["book_code"], loc["chapter"], loc["verse"]) for loc in target["locations"]]
     assert keys == [("genesis", 1, 1), ("genesis", 1, 2)]
 
 
@@ -263,13 +318,18 @@ async def test_verified_only_filter_non_base():
     English build: all verses contribute (no human_verified filter).
     """
     db = MockDB()
-    _seed(db, "bughotu", False, [
-        _verse("bughotu", "genesis", 1, 1, "a b c d recurring", human_verified=True),
-        _verse("bughotu", "genesis", 1, 2, "a b c d recurring", human_verified=True),
-        # Unverified recurring — must NOT contribute.
-        _verse("bughotu", "genesis", 1, 3, "x y z w unverified", human_verified=False),
-        _verse("bughotu", "genesis", 1, 4, "x y z w unverified", human_verified=False),
-    ])
+    _seed(
+        db,
+        "bughotu",
+        False,
+        [
+            _verse("bughotu", "genesis", 1, 1, "a b c d recurring", human_verified=True),
+            _verse("bughotu", "genesis", 1, 2, "a b c d recurring", human_verified=True),
+            # Unverified recurring — must NOT contribute.
+            _verse("bughotu", "genesis", 1, 3, "x y z w unverified", human_verified=False),
+            _verse("bughotu", "genesis", 1, 4, "x y z w unverified", human_verified=False),
+        ],
+    )
 
     await build_phrase_index(db, "bughotu")
     emitted = db.get_collection("phrase_index").docs
@@ -285,10 +345,15 @@ async def test_empty_build_guard_no_insert_many_call():
     call, no crash, returns phrases_emitted=0.
     """
     db = MockDB()
-    _seed(db, "bughotu", False, [
-        _verse("bughotu", "genesis", 1, 1, "a b c d e", human_verified=False),
-        _verse("bughotu", "genesis", 1, 2, "a b c d f", human_verified=False),
-    ])
+    _seed(
+        db,
+        "bughotu",
+        False,
+        [
+            _verse("bughotu", "genesis", 1, 1, "a b c d e", human_verified=False),
+            _verse("bughotu", "genesis", 1, 2, "a b c d f", human_verified=False),
+        ],
+    )
 
     result = await build_phrase_index(db, "bughotu")
     assert result["phrases_emitted"] == 0

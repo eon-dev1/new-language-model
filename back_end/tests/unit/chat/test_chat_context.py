@@ -8,10 +8,11 @@ Failure points targeted:
 - Unknown view type → just returns language metadata
 """
 
-import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
-from utils.chat_context import assemble_context, MAX_CONTEXT_CHARS
+import pytest
+
+from utils.chat_context import MAX_CONTEXT_CHARS, assemble_context
 
 
 def _make_mock_db(collections=None):
@@ -56,16 +57,18 @@ class TestAssembleContext:
 
     @pytest.mark.asyncio
     async def test_language_metadata_basic(self):
-        db = _make_mock_db({
-            "languages": {
-                "find_one": {
-                    "language_code": "bughotu",
-                    "language_name": "Bughotu",
-                    "status": "active",
-                    "translation_levels": {},
+        db = _make_mock_db(
+            {
+                "languages": {
+                    "find_one": {
+                        "language_code": "bughotu",
+                        "language_name": "Bughotu",
+                        "status": "active",
+                        "translation_levels": {},
+                    }
                 }
             }
-        })
+        )
         result = await assemble_context(db, language_code="bughotu")
         assert "Bughotu" in result
         assert "active" in result
@@ -73,28 +76,32 @@ class TestAssembleContext:
     @pytest.mark.asyncio
     async def test_missing_keys_in_language_doc(self):
         """DB doc might be missing language_name, status, etc."""
-        db = _make_mock_db({
-            "languages": {
-                "find_one": {"language_code": "test"}
-                # No language_name, no status, no translation_levels
+        db = _make_mock_db(
+            {
+                "languages": {
+                    "find_one": {"language_code": "test"}
+                    # No language_name, no status, no translation_levels
+                }
             }
-        })
+        )
         result = await assemble_context(db, language_code="test")
         assert "test" in result  # Falls back to language_code
         assert "unknown" in result  # Default status
 
     @pytest.mark.asyncio
     async def test_unknown_view_returns_just_metadata(self):
-        db = _make_mock_db({
-            "languages": {
-                "find_one": {
-                    "language_code": "test",
-                    "language_name": "Test",
-                    "status": "active",
-                    "translation_levels": {},
+        db = _make_mock_db(
+            {
+                "languages": {
+                    "find_one": {
+                        "language_code": "test",
+                        "language_name": "Test",
+                        "status": "active",
+                        "translation_levels": {},
+                    }
                 }
             }
-        })
+        )
         result = await assemble_context(db, language_code="test", view="some_unknown_view")
         assert "Test" in result
         # Should NOT crash, just returns language metadata
@@ -103,16 +110,18 @@ class TestAssembleContext:
     async def test_context_truncation(self):
         """Context exceeding MAX_CONTEXT_CHARS gets truncated."""
         huge_name = "A" * (MAX_CONTEXT_CHARS + 1000)
-        db = _make_mock_db({
-            "languages": {
-                "find_one": {
-                    "language_code": "test",
-                    "language_name": huge_name,
-                    "status": "active",
-                    "translation_levels": {},
+        db = _make_mock_db(
+            {
+                "languages": {
+                    "find_one": {
+                        "language_code": "test",
+                        "language_name": huge_name,
+                        "status": "active",
+                        "translation_levels": {},
+                    }
                 }
             }
-        })
+        )
         result = await assemble_context(db, language_code="test")
         assert len(result) <= MAX_CONTEXT_CHARS + 100  # Allow for truncation message
         assert "[Context truncated" in result
@@ -126,16 +135,19 @@ class TestAssembleContext:
         ]
 
         lang_coll = AsyncMock()
-        lang_coll.find_one = AsyncMock(return_value={
-            "language_code": "test",
-            "language_name": "Test",
-            "status": "active",
-            "translation_levels": {},
-        })
+        lang_coll.find_one = AsyncMock(
+            return_value={
+                "language_code": "test",
+                "language_name": "Test",
+                "status": "active",
+                "translation_levels": {},
+            }
+        )
 
         # bible_texts.find() is called twice: once for English, once for target.
         # We need different results based on query filter.
         call_count = 0
+
         def bible_find(query):
             nonlocal call_count
             call_count += 1
@@ -160,23 +172,25 @@ class TestAssembleContext:
 
     @pytest.mark.asyncio
     async def test_dictionary_empty_entries(self):
-        db = _make_mock_db({
-            "languages": {
-                "find_one": {
-                    "language_code": "test",
-                    "language_name": "Test",
-                    "status": "active",
-                    "translation_levels": {},
-                }
-            },
-            "dictionaries": {
-                "find_one": {
-                    "language_code": "test",
-                    "human": [],
-                    "ai": [],
-                }
-            },
-        })
+        db = _make_mock_db(
+            {
+                "languages": {
+                    "find_one": {
+                        "language_code": "test",
+                        "language_name": "Test",
+                        "status": "active",
+                        "translation_levels": {},
+                    }
+                },
+                "dictionaries": {
+                    "find_one": {
+                        "language_code": "test",
+                        "human": [],
+                        "ai": [],
+                    }
+                },
+            }
+        )
         result = await assemble_context(db, language_code="test", view="dictionary")
         # Should return just language metadata, no dictionary section
         assert "Dictionary" not in result

@@ -2,8 +2,10 @@
 
 import pytest
 import pytest_asyncio
-from db_connector.settings import MongoDBSettings
+
 from db_connector.connection import MongoDBConnector
+from db_connector.settings import MongoDBSettings
+
 
 @pytest_asyncio.fixture
 async def db():

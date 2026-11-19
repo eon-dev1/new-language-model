@@ -8,7 +8,8 @@ The Anthropic-compat endpoint silently ignores the reasoning parameter for these
 
 import json
 import logging
-from typing import Any, AsyncGenerator
+from collections.abc import AsyncGenerator
+from typing import Any
 
 import httpx
 
@@ -47,14 +48,16 @@ class OpenAIProvider:
                     elif btype == "thinking":
                         pass  # drop thinking blocks — not re-injectable via OpenAI format
                     elif btype == "tool_use":
-                        tool_calls.append({
-                            "id": block["id"],
-                            "type": "function",
-                            "function": {
-                                "name": block["name"],
-                                "arguments": json.dumps(block.get("input", {})),
-                            },
-                        })
+                        tool_calls.append(
+                            {
+                                "id": block["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": block["name"],
+                                    "arguments": json.dumps(block.get("input", {})),
+                                },
+                            }
+                        )
                 out: dict[str, Any] = {"role": "assistant", "content": " ".join(text_parts) or None}
                 if tool_calls:
                     out["tool_calls"] = tool_calls
@@ -73,11 +76,13 @@ class OpenAIProvider:
                             tool_content = " ".join(
                                 b["text"] for b in tool_content if b.get("type") == "text"
                             )
-                        result.append({
-                            "role": "tool",
-                            "tool_call_id": block["tool_use_id"],
-                            "content": tool_content,
-                        })
+                        result.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": block["tool_use_id"],
+                                "content": tool_content,
+                            }
+                        )
                 if text_parts:
                     result.append({"role": "user", "content": " ".join(text_parts)})
             else:
@@ -113,7 +118,10 @@ class OpenAIProvider:
         payload: dict[str, Any] = {
             "model": self.model,
             "max_tokens": max_tokens,
-            "messages": [{"role": "system", "content": system_prompt}, *self._translate_messages(messages)],
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                *self._translate_messages(messages),
+            ],
             "stream": True,
         }
         if tools:
@@ -122,7 +130,9 @@ class OpenAIProvider:
             payload["reasoning"] = {"effort": "high"}
             payload["max_tokens"] = max(max_tokens, 16192)
         else:
-            payload["reasoning"] = {"enabled": False}  # Qwen hybrid models default to thinking-on; must suppress explicitly
+            payload["reasoning"] = {
+                "enabled": False
+            }  # Qwen hybrid models default to thinking-on; must suppress explicitly
 
         return payload
 
@@ -133,7 +143,7 @@ class OpenAIProvider:
         tools: list[dict[str, Any]] | None = None,
         max_tokens: int = 4096,
         thinking_enabled: bool = False,
-    ) -> AsyncGenerator[dict[str, Any], None]:
+    ) -> AsyncGenerator[dict[str, Any]]:
         global_thinking_enabled = load_config().get("thinking_enabled", True)
         effective_thinking = thinking_enabled and global_thinking_enabled
         payload = self._build_payload(messages, system_prompt, tools, max_tokens, thinking_enabled)
@@ -166,10 +176,7 @@ class OpenAIProvider:
                     async for line in response.aiter_lines():
                         if not line or line.startswith(":"):
                             continue  # skip SSE keepalives
-                        if line.startswith("data: "):
-                            data = line[6:]
-                        else:
-                            data = line
+                        data = line.removeprefix("data: ")
                         if data == "[DONE]":
                             break
 
@@ -244,12 +251,16 @@ class OpenAIProvider:
 
                         if finish_reason == "error":
                             error_msg = chunk.get("error", {}).get("message", "Unknown error")
-                            logger.error(f"[openrouter-openai] finish_reason=error model={self.model}: {error_msg}")
+                            logger.error(
+                                f"[openrouter-openai] finish_reason=error model={self.model}: {error_msg}"
+                            )
                             yield {"type": "error", "content": error_msg}
                             return
 
         except httpx.HTTPStatusError as e:
-            logger.error(f"[openrouter-openai] HTTP error model={self.model}: {e.response.status_code}")
+            logger.error(
+                f"[openrouter-openai] HTTP error model={self.model}: {e.response.status_code}"
+            )
             yield {"type": "error", "content": f"OpenRouter HTTP error: {e.response.status_code}"}
             return
         except httpx.RequestError as e:

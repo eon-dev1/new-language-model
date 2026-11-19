@@ -5,13 +5,15 @@ POST /word-index/rebuild  - Rebuild word index for a specific language
 """
 
 import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from db_connector.connection import MongoDBConnector
 from constants import Collection
+from db_connector.connection import MongoDBConnector
 from utils.word_index.builder import build_word_index
-from .dependencies import get_db, api_error
+
+from .dependencies import api_error, get_db
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -34,11 +36,15 @@ async def rebuild_word_index(
         raise HTTPException(status_code=404, detail=f"Language '{request.language_code}' not found")
 
     if lang_doc.get("is_base_language"):
-        raise HTTPException(status_code=400, detail="Cannot rebuild index for base language (English)")
+        raise HTTPException(
+            status_code=400, detail="Cannot rebuild index for base language (English)"
+        )
 
     try:
         result = await build_word_index(db, request.language_code)
-        logger.info(f"Word index rebuilt for {request.language_code}: {result['words_indexed']} words")
+        logger.info(
+            f"Word index rebuilt for {request.language_code}: {result['words_indexed']} words"
+        )
         return {"success": True, "language_code": request.language_code, **result}
     except Exception as e:
-        raise api_error(f"Word index rebuild for {request.language_code}", e)
+        raise api_error(f"Word index rebuild for {request.language_code}", e) from e

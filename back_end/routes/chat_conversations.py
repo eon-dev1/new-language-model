@@ -7,15 +7,14 @@ App context is sent per-message, not per-conversation.
 """
 
 import logging
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from db_connector.connection import MongoDBConnector
-from routes.dependencies import get_db, api_error
+from routes.dependencies import api_error, get_db
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -24,7 +23,7 @@ COLLECTION = "chat_conversations"
 
 
 class ConversationCreate(BaseModel):
-    title: Optional[str] = None
+    title: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -54,7 +53,7 @@ async def list_conversations(db: MongoDBConnector = Depends(get_db)):
             for doc in docs
         ]
     except Exception as e:
-        raise api_error("list conversations", e)
+        raise api_error("list conversations", e) from e
 
 
 @router.post("/chat/conversations")
@@ -64,7 +63,7 @@ async def create_conversation(
 ):
     """Create a new conversation. Returns the new conversation ID."""
     try:
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         doc = {
             "title": body.title or "New conversation",
             "messages": [],
@@ -76,7 +75,7 @@ async def create_conversation(
         result = await coll.insert_one(doc)
         return {"id": str(result.inserted_id)}
     except Exception as e:
-        raise api_error("create conversation", e)
+        raise api_error("create conversation", e) from e
 
 
 @router.get("/chat/conversations/{conversation_id}")
@@ -101,7 +100,7 @@ async def get_conversation(
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error("get conversation", e)
+        raise api_error("get conversation", e) from e
 
 
 @router.delete("/chat/conversations/{conversation_id}")
@@ -119,7 +118,7 @@ async def delete_conversation(
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error("delete conversation", e)
+        raise api_error("delete conversation", e) from e
 
 
 @router.patch("/chat/conversations/{conversation_id}/title")
@@ -136,7 +135,7 @@ async def update_conversation_title(
             {
                 "$set": {
                     "title": body.title or "Untitled",
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                    "updated_at": datetime.now(UTC).isoformat(),
                 }
             },
         )
@@ -146,4 +145,4 @@ async def update_conversation_title(
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error("update conversation title", e)
+        raise api_error("update conversation title", e) from e

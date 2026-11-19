@@ -17,8 +17,8 @@ Test Categories:
 """
 
 import pytest
+from pymongo.errors import ConnectionFailure
 
-from db_connector.settings import MongoDBSettings
 from db_connector.connection import MongoDBConnector
 
 pytestmark = pytest.mark.integration
@@ -27,6 +27,7 @@ pytestmark = pytest.mark.integration
 # =============================================================================
 # SETTINGS LOADING TESTS
 # =============================================================================
+
 
 class TestSettingsLoading:
     """Test credential loading from ~/.nlm/mongodb_credentials.env."""
@@ -74,6 +75,7 @@ class TestSettingsLoading:
 # CONNECTION ESTABLISHMENT TESTS
 # =============================================================================
 
+
 class TestConnectionEstablishment:
     """Test MongoDB connection lifecycle against a live database."""
 
@@ -113,6 +115,7 @@ class TestConnectionEstablishment:
 # =============================================================================
 # BASIC OPERATIONS TESTS
 # =============================================================================
+
 
 class TestBasicOperations:
     """Test fundamental database operations."""
@@ -157,6 +160,7 @@ class TestBasicOperations:
 # HEALTH CHECK TESTS
 # =============================================================================
 
+
 class TestHealthCheck:
     """Test the health check monitoring functionality."""
 
@@ -196,13 +200,14 @@ class TestHealthCheck:
         """Health check should include server info."""
         health_info = await connected_connector.health_check()
 
-        if "server_info" in health_info and health_info["server_info"]:
+        if health_info.get("server_info"):
             assert "version" in health_info["server_info"]
 
 
 # =============================================================================
 # ERROR HANDLING TESTS
 # =============================================================================
+
 
 class TestErrorHandling:
     """Test error conditions requiring a network attempt."""
@@ -212,13 +217,15 @@ class TestErrorHandling:
         """Connection with invalid URI should raise exception."""
         connector = MongoDBConnector(invalid_mongodb_settings)
 
-        with pytest.raises(Exception):
+        # ServerSelectionTimeoutError (unresolvable host) is a ConnectionFailure.
+        with pytest.raises(ConnectionFailure):
             await connector.connect()
 
 
 # =============================================================================
 # CONNECTION CLEANUP TESTS
 # =============================================================================
+
 
 class TestConnectionCleanup:
     """Test connection cleanup and resource management."""
@@ -270,7 +277,9 @@ class TestConnectionCleanup:
         """Context manager should disconnect even if exception raised."""
         connector = None
 
-        with pytest.raises(ValueError):
+        # The connected-state assertion has to run inside the context manager,
+        # before the exception propagates, so the block needs several statements.
+        with pytest.raises(ValueError):  # noqa: PT012
             async with MongoDBConnector(mongodb_settings) as ctx_connector:
                 connector = ctx_connector
                 assert connector.is_connected

@@ -33,17 +33,16 @@ async def list_languages(db) -> dict[str, Any]:
     cursor = languages_coll.find({})
     docs = await cursor.to_list(length=None)
 
-    languages = []
-    for doc in docs:
-        languages.append(
-            {
-                "code": doc["language_code"],
-                "name": doc["language_name"],
-                "status": doc.get("status", "active"),
-                "is_base_language": doc.get("is_base_language", False),
-                "translation_stats": doc.get("translation_stats", {}),
-            }
-        )
+    languages = [
+        {
+            "code": doc["language_code"],
+            "name": doc["language_name"],
+            "status": doc.get("status", "active"),
+            "is_base_language": doc.get("is_base_language", False),
+            "translation_stats": doc.get("translation_stats", {}),
+        }
+        for doc in docs
+    ]
 
     return success_response({"languages": languages, "count": len(languages)})
 
@@ -65,6 +64,4 @@ async def get_language_info(db, language_code: str) -> dict[str, Any]:
         return error_response(e)
 
     # Remove MongoDB _id from response
-    result = {k: v for k, v in doc.items() if k != "_id"}
-
-    return result
+    return {k: v for k, v in doc.items() if k != "_id"}

@@ -11,7 +11,6 @@ import unicodedata
 
 from shared.storage_conventions import normalize_word
 
-
 # Characters that act as word separators (split on these in addition to whitespace)
 _WORD_SEPARATORS = re.compile(r"[\s\u2014\u2013/]+")  # whitespace, em-dash, en-dash, slash
 

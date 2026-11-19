@@ -15,38 +15,38 @@ Tool functions live in mcp_server/tools/. This registry:
 import logging
 from typing import Any
 
-# Import tool functions from MCP tools (the single source of truth)
-from mcp_server.tools.language import list_languages, get_language_info
 from mcp_server.tools.bible import (
-    list_bible_books,
-    get_chapter,
     get_bible_chunk,
+    get_chapter,
     get_parallel_verses,
     # save_bible_batches excluded — file-writing tool, not useful for chat
+    list_bible_books,
 )
 from mcp_server.tools.dictionary import (
-    list_dictionary_entries,
     get_dictionary_entry,
+    list_dictionary_entries,
     upsert_dictionary_entries,
 )
 from mcp_server.tools.grammar import (
-    list_grammar_categories,
     get_grammar_category,
+    list_grammar_categories,
     update_grammar_category,
 )
-from mcp_server.tools.word_index import (
-    get_word_index,
-    get_words_not_in_dictionary,
-    get_word_frequency_list,
+
+# Import tool functions from MCP tools (the single source of truth)
+from mcp_server.tools.language import get_language_info, list_languages
+from mcp_server.tools.memories import (
+    list_correction_log,
+    list_language_notes,
+    search_correction_log,
+    search_language_notes,
 )
 from mcp_server.tools.phrase_index import get_phrase_context
-from mcp_server.tools.memories import (
-    list_language_notes,
-    search_language_notes,
-    list_correction_log,
-    search_correction_log,
+from mcp_server.tools.word_index import (
+    get_word_frequency_list,
+    get_word_index,
+    get_words_not_in_dictionary,
 )
-
 
 logger = logging.getLogger(__name__)
 
@@ -625,11 +625,13 @@ def get_tools(readonly: bool = True, translation_only: bool = False) -> list[dic
         if tool_def.get("translation_only", False) and not translation_only:
             continue
         # Return clean Anthropic format (strip our internal metadata flags)
-        tools.append({
-            "name": tool_def["name"],
-            "description": tool_def["description"],
-            "input_schema": tool_def["input_schema"],
-        })
+        tools.append(
+            {
+                "name": tool_def["name"],
+                "description": tool_def["description"],
+                "input_schema": tool_def["input_schema"],
+            }
+        )
     return tools
 
 

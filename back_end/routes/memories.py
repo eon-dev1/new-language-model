@@ -9,16 +9,17 @@ Provides endpoints to:
 - Delete a note by UUID
 """
 
-from fastapi import APIRouter, HTTPException, Path, Body, Depends
-from pydantic import BaseModel, Field, field_validator
-from typing import List
-from datetime import datetime, timezone
 import logging
 import uuid
+from datetime import UTC, datetime
 
-from db_connector.connection import MongoDBConnector
+from fastapi import APIRouter, Body, Depends, HTTPException, Path
+from pydantic import BaseModel, Field, field_validator
+
 from constants import Collection
-from .dependencies import get_db, api_error
+from db_connector.connection import MongoDBConnector
+
+from .dependencies import api_error, get_db
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -28,8 +29,10 @@ TITLE_MAX = 200
 
 # --- Pydantic Models ---
 
+
 class NoteItem(BaseModel):
     """A single language note."""
+
     id: str
     title: str = Field(..., min_length=1, max_length=TITLE_MAX)
     text: str
@@ -39,8 +42,9 @@ class NoteItem(BaseModel):
 
 class NotesResponse(BaseModel):
     """Response containing all notes for a language."""
+
     language_code: str
-    notes: List[NoteItem]
+    notes: list[NoteItem]
     count: int
 
 
@@ -62,6 +66,7 @@ class CreateNoteRequest(BaseModel):
 
 class NoteActionResponse(BaseModel):
     """Response confirming a note action."""
+
     success: bool
     note_id: str
     language_code: str
@@ -69,10 +74,10 @@ class NoteActionResponse(BaseModel):
 
 # --- Endpoints ---
 
+
 @router.get("/memories/{language}/notes", response_model=NotesResponse)
 async def get_notes(
-    language: str = Path(..., description="Language code"),
-    db: MongoDBConnector = Depends(get_db)
+    language: str = Path(..., description="Language code"), db: MongoDBConnector = Depends(get_db)
 ) -> NotesResponse:
     """
     Fetch all notes for a language.
@@ -83,7 +88,7 @@ async def get_notes(
         HTTPException: 500 on database error
     """
     try:
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
         database = db.get_database()
         collection = database[Collection.LANGUAGE_NOTES]
 
@@ -99,7 +104,7 @@ async def get_notes(
                 title=n.get("title", ""),
                 text=n.get("text", ""),
                 created_at=n["created_at"],
-                updated_at=n["updated_at"]
+                updated_at=n["updated_at"],
             )
             for n in doc.get("notes", [])
         ]
@@ -109,14 +114,14 @@ async def get_notes(
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Fetch notes for {language}", e)
+        raise api_error(f"Fetch notes for {language}", e) from e
 
 
 @router.post("/memories/{language}/notes", response_model=NoteActionResponse)
 async def create_note(
     language: str = Path(..., description="Language code"),
     request: CreateNoteRequest = Body(...),
-    db: MongoDBConnector = Depends(get_db)
+    db: MongoDBConnector = Depends(get_db),
 ) -> NoteActionResponse:
     """
     Create a new note for a language.
@@ -127,18 +132,18 @@ async def create_note(
         HTTPException: 500 on database error
     """
     try:
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
         database = db.get_database()
         collection = database[Collection.LANGUAGE_NOTES]
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         note_id = str(uuid.uuid4())
         new_note = {
             "id": note_id,
             "title": request.title,
             "text": request.text,
             "created_at": now,
-            "updated_at": now
+            "updated_at": now,
         }
 
         result = await collection.update_one(
@@ -146,9 +151,9 @@ async def create_note(
             {
                 "$push": {"notes": new_note},
                 "$set": {"updated_at": now},
-                "$setOnInsert": {"language_code": language_code}
+                "$setOnInsert": {"language_code": language_code},
             },
-            upsert=True
+            upsert=True,
         )
 
         if result.matched_count == 0 and result.upserted_id is None:
@@ -161,7 +166,7 @@ async def create_note(
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Create note for {language}", e)
+        raise api_error(f"Create note for {language}", e) from e
 
 
 @router.put("/memories/{language}/notes/{note_id}", response_model=NoteActionResponse)
@@ -169,7 +174,7 @@ async def update_note(
     language: str = Path(..., description="Language code"),
     note_id: str = Path(..., description="Note UUID"),
     request: CreateNoteRequest = Body(...),
-    db: MongoDBConnector = Depends(get_db)
+    db: MongoDBConnector = Depends(get_db),
 ) -> NoteActionResponse:
     """
     Update the text of an existing note.
@@ -178,11 +183,11 @@ async def update_note(
         HTTPException: 404 if note not found, 500 on database error
     """
     try:
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
         database = db.get_database()
         collection = database[Collection.LANGUAGE_NOTES]
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         result = await collection.update_one(
             {"language_code": language_code, "notes.id": note_id},
@@ -191,15 +196,14 @@ async def update_note(
                     "notes.$.title": request.title,
                     "notes.$.text": request.text,
                     "notes.$.updated_at": now,
-                    "updated_at": now
+                    "updated_at": now,
                 }
-            }
+            },
         )
 
         if result.matched_count == 0:
             raise HTTPException(
-                status_code=404,
-                detail=f"Note {note_id} not found for {language_code}"
+                status_code=404, detail=f"Note {note_id} not found for {language_code}"
             )
 
         logger.info(f"Updated note {note_id} for {language_code}")
@@ -209,14 +213,14 @@ async def update_note(
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Update note {note_id} for {language}", e)
+        raise api_error(f"Update note {note_id} for {language}", e) from e
 
 
 @router.delete("/memories/{language}/notes/{note_id}", response_model=NoteActionResponse)
 async def delete_note(
     language: str = Path(..., description="Language code"),
     note_id: str = Path(..., description="Note UUID"),
-    db: MongoDBConnector = Depends(get_db)
+    db: MongoDBConnector = Depends(get_db),
 ) -> NoteActionResponse:
     """
     Delete a note by UUID.
@@ -225,24 +229,20 @@ async def delete_note(
         HTTPException: 404 if note not found, 500 on database error
     """
     try:
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
         database = db.get_database()
         collection = database[Collection.LANGUAGE_NOTES]
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         result = await collection.update_one(
             {"language_code": language_code, "notes.id": note_id},
-            {
-                "$pull": {"notes": {"id": note_id}},
-                "$set": {"updated_at": now}
-            }
+            {"$pull": {"notes": {"id": note_id}}, "$set": {"updated_at": now}},
         )
 
         if result.matched_count == 0:
             raise HTTPException(
-                status_code=404,
-                detail=f"Note {note_id} not found for {language_code}"
+                status_code=404, detail=f"Note {note_id} not found for {language_code}"
             )
 
         logger.info(f"Deleted note {note_id} for {language_code}")
@@ -252,4 +252,4 @@ async def delete_note(
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Delete note {note_id} for {language}", e)
+        raise api_error(f"Delete note {note_id} for {language}", e) from e

@@ -13,7 +13,6 @@ These tests use the real MongoDB connection via fixtures.
 import pytest
 from httpx import AsyncClient
 
-
 # Valid grammar categories (must match routes/grammar.py VALID_CATEGORIES)
 VALID_CATEGORIES = ["phonology", "morphology", "syntax", "semantics", "discourse"]
 
@@ -23,9 +22,7 @@ class TestGrammarEmptyStateGET:
 
     @pytest.mark.asyncio
     async def test_get_categories_returns_shells_when_no_documents(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         GET should return 5 empty category shells, not 404, when no grammar exists.
@@ -43,7 +40,9 @@ class TestGrammarEmptyStateGET:
         response = await async_client.get(f"/api/grammar/{clean_test_language}/categories")
 
         # Should NOT return 404
-        assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
 
         data = response.json()
         assert data["language_code"] == clean_test_language
@@ -57,9 +56,7 @@ class TestGrammarEmptyStateGET:
 
     @pytest.mark.asyncio
     async def test_get_categories_empty_shells_have_empty_defaults(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """Empty category shells should have empty default values."""
         response = await async_client.get(f"/api/grammar/{clean_test_language}/categories")
@@ -68,9 +65,13 @@ class TestGrammarEmptyStateGET:
         data = response.json()
 
         for category in data["categories"]:
-            assert category["description"] == "", f"Expected empty description for {category['name']}"
+            assert category["description"] == "", (
+                f"Expected empty description for {category['name']}"
+            )
             assert category["notes"] == [], f"Expected empty notes for {category['name']}"
-            assert category["human_verified"] is False, f"Expected human_verified=False for {category['name']}"
+            assert category["human_verified"] is False, (
+                f"Expected human_verified=False for {category['name']}"
+            )
 
 
 class TestGrammarEmptyStatePOST:
@@ -78,9 +79,7 @@ class TestGrammarEmptyStatePOST:
 
     @pytest.mark.asyncio
     async def test_post_category_creates_grammar_document_if_missing(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         POST should create grammar document when none exists (upsert pattern).
@@ -90,17 +89,25 @@ class TestGrammarEmptyStatePOST:
         """
         category_data = {
             "notes": [{"text": "Test note for phonology", "human_verified": False}],
-            "examples": [{"source_text": "Example phonology pattern", "english": "", "analysis": "", "human_verified": False}]
+            "examples": [
+                {
+                    "source_text": "Example phonology pattern",
+                    "english": "",
+                    "analysis": "",
+                    "human_verified": False,
+                }
+            ],
         }
 
         response = await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology",
-            json=category_data
+            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
         )
 
         # Should NOT return 404
         assert response.status_code != 404, f"POST should not return 404: {response.text}"
-        assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
 
         data = response.json()
         assert data["success"] is True
@@ -108,9 +115,7 @@ class TestGrammarEmptyStatePOST:
 
     @pytest.mark.asyncio
     async def test_post_category_content_persists(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         Content saved via POST should be retrievable via GET.
@@ -119,17 +124,26 @@ class TestGrammarEmptyStatePOST:
         category_data = {
             "notes": [
                 {"text": "Phonology note 1", "human_verified": False},
-                {"text": "Phonology note 2", "human_verified": False}
+                {"text": "Phonology note 2", "human_verified": False},
             ],
             "examples": [
-                {"source_text": "Example 1", "english": "", "analysis": "", "human_verified": False},
-                {"source_text": "Example 2", "english": "", "analysis": "", "human_verified": False}
-            ]
+                {
+                    "source_text": "Example 1",
+                    "english": "",
+                    "analysis": "",
+                    "human_verified": False,
+                },
+                {
+                    "source_text": "Example 2",
+                    "english": "",
+                    "analysis": "",
+                    "human_verified": False,
+                },
+            ],
         }
 
         post_response = await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology",
-            json=category_data
+            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
         )
 
         assert post_response.status_code == 200, f"POST failed: {post_response.text}"
@@ -145,32 +159,50 @@ class TestGrammarEmptyStatePOST:
         # Category should have our content in flat fields
         assert phonology["notes"] == [
             {"text": "Phonology note 1", "human_verified": False},
-            {"text": "Phonology note 2", "human_verified": False}
+            {"text": "Phonology note 2", "human_verified": False},
         ]
         assert phonology["examples"] == [
             {"source_text": "Example 1", "english": "", "analysis": "", "human_verified": False},
-            {"source_text": "Example 2", "english": "", "analysis": "", "human_verified": False}
+            {"source_text": "Example 2", "english": "", "analysis": "", "human_verified": False},
         ]
 
     @pytest.mark.asyncio
     async def test_post_multiple_categories_from_empty_state(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         Should be able to update multiple categories starting from empty state.
         """
         updates = [
-            ("phonology", {"notes": [{"text": "Phonology notes", "human_verified": False}], "examples": [], "subcategories": []}),
-            ("morphology", {"notes": [{"text": "Morphology notes", "human_verified": False}], "examples": [], "subcategories": []}),
-            ("syntax", {"notes": [{"text": "Syntax notes", "human_verified": False}], "examples": [], "subcategories": []}),
+            (
+                "phonology",
+                {
+                    "notes": [{"text": "Phonology notes", "human_verified": False}],
+                    "examples": [],
+                    "subcategories": [],
+                },
+            ),
+            (
+                "morphology",
+                {
+                    "notes": [{"text": "Morphology notes", "human_verified": False}],
+                    "examples": [],
+                    "subcategories": [],
+                },
+            ),
+            (
+                "syntax",
+                {
+                    "notes": [{"text": "Syntax notes", "human_verified": False}],
+                    "examples": [],
+                    "subcategories": [],
+                },
+            ),
         ]
 
         for category_name, content in updates:
             response = await async_client.post(
-                f"/api/grammar/{clean_test_language}/categories/{category_name}",
-                json=content
+                f"/api/grammar/{clean_test_language}/categories/{category_name}", json=content
             )
             assert response.status_code == 200, f"Failed to update {category_name}: {response.text}"
 
@@ -189,9 +221,7 @@ class TestSubcategoryVerification:
 
     @pytest.mark.asyncio
     async def test_verify_subcategory_success(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         Should be able to verify individual subcategories.
@@ -200,22 +230,31 @@ class TestSubcategoryVerification:
         category_data = {
             "notes": [{"text": "Test notes", "human_verified": False}],
             "subcategories": [
-                {"name": "Vowel Inventory", "content": "Five vowels", "examples": ["a", "e"], "human_verified": False},
-                {"name": "Consonant Inventory", "content": "Many consonants", "examples": ["b", "d"], "human_verified": False}
+                {
+                    "name": "Vowel Inventory",
+                    "content": "Five vowels",
+                    "examples": ["a", "e"],
+                    "human_verified": False,
+                },
+                {
+                    "name": "Consonant Inventory",
+                    "content": "Many consonants",
+                    "examples": ["b", "d"],
+                    "human_verified": False,
+                },
             ],
-            "examples": []
+            "examples": [],
         }
 
         post_response = await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology",
-            json=category_data
+            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
         )
         assert post_response.status_code == 200, f"Setup failed: {post_response.text}"
 
         # Verify the first subcategory
         verify_response = await async_client.patch(
             f"/api/grammar/{clean_test_language}/categories/phonology/subcategories/0/verify",
-            json={"human_verified": True}
+            json={"human_verified": True},
         )
         assert verify_response.status_code == 200, f"Verify failed: {verify_response.text}"
 
@@ -235,9 +274,7 @@ class TestSubcategoryVerification:
 
     @pytest.mark.asyncio
     async def test_verify_subcategory_invalid_index(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         Should return 400 for out-of-range subcategory index.
@@ -247,29 +284,26 @@ class TestSubcategoryVerification:
             "notes": [],
             "subcategories": [
                 {"name": "Sub1", "content": "Content 1", "examples": [], "human_verified": False},
-                {"name": "Sub2", "content": "Content 2", "examples": [], "human_verified": False}
+                {"name": "Sub2", "content": "Content 2", "examples": [], "human_verified": False},
             ],
-            "examples": []
+            "examples": [],
         }
 
         await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology",
-            json=category_data
+            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
         )
 
         # Try to verify index 5 (out of range)
         response = await async_client.patch(
             f"/api/grammar/{clean_test_language}/categories/phonology/subcategories/5/verify",
-            json={"human_verified": True}
+            json={"human_verified": True},
         )
         assert response.status_code == 400
         assert "out of range" in response.json()["detail"]
 
     @pytest.mark.asyncio
     async def test_verify_subcategory_toggle_off(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         Should be able to un-verify a subcategory.
@@ -277,25 +311,26 @@ class TestSubcategoryVerification:
         # Create and verify a subcategory
         category_data = {
             "notes": [],
-            "subcategories": [{"name": "Test Sub", "content": "Test", "examples": [], "human_verified": False}],
-            "examples": []
+            "subcategories": [
+                {"name": "Test Sub", "content": "Test", "examples": [], "human_verified": False}
+            ],
+            "examples": [],
         }
 
         await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology",
-            json=category_data
+            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
         )
 
         # Verify it
         await async_client.patch(
             f"/api/grammar/{clean_test_language}/categories/phonology/subcategories/0/verify",
-            json={"human_verified": True}
+            json={"human_verified": True},
         )
 
         # Un-verify it
         response = await async_client.patch(
             f"/api/grammar/{clean_test_language}/categories/phonology/subcategories/0/verify",
-            json={"human_verified": False}
+            json={"human_verified": False},
         )
         assert response.status_code == 200
         assert response.json()["human_verified"] is False
@@ -311,11 +346,7 @@ class TestNoteVerification:
     """Tests for PATCH /api/grammar/{language}/categories/{category}/notes/{index}/verify."""
 
     @pytest.mark.asyncio
-    async def test_verify_note_success(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
-    ):
+    async def test_verify_note_success(self, async_client: AsyncClient, clean_test_language: str):
         """
         Should be able to verify individual notes.
         """
@@ -323,22 +354,21 @@ class TestNoteVerification:
         category_data = {
             "notes": [
                 {"text": "First note about phonology", "human_verified": False},
-                {"text": "Second note about sounds", "human_verified": False}
+                {"text": "Second note about sounds", "human_verified": False},
             ],
             "subcategories": [],
-            "examples": []
+            "examples": [],
         }
 
         post_response = await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology",
-            json=category_data
+            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
         )
         assert post_response.status_code == 200, f"Setup failed: {post_response.text}"
 
         # Verify the first note
         verify_response = await async_client.patch(
             f"/api/grammar/{clean_test_language}/categories/phonology/notes/0/verify",
-            json={"human_verified": True}
+            json={"human_verified": True},
         )
         assert verify_response.status_code == 200, f"Verify failed: {verify_response.text}"
 
@@ -357,9 +387,7 @@ class TestNoteVerification:
 
     @pytest.mark.asyncio
     async def test_verify_note_invalid_index(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         Should return 400 for out-of-range note index.
@@ -368,21 +396,20 @@ class TestNoteVerification:
         category_data = {
             "notes": [
                 {"text": "Note 1", "human_verified": False},
-                {"text": "Note 2", "human_verified": False}
+                {"text": "Note 2", "human_verified": False},
             ],
             "subcategories": [],
-            "examples": []
+            "examples": [],
         }
 
         await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology",
-            json=category_data
+            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
         )
 
         # Try to verify index 5 (out of range)
         response = await async_client.patch(
             f"/api/grammar/{clean_test_language}/categories/phonology/notes/5/verify",
-            json={"human_verified": True}
+            json={"human_verified": True},
         )
         assert response.status_code == 400
         assert "out of range" in response.json()["detail"]
@@ -393,9 +420,7 @@ class TestExampleVerification:
 
     @pytest.mark.asyncio
     async def test_verify_example_success(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         Should be able to verify individual examples.
@@ -405,21 +430,30 @@ class TestExampleVerification:
             "notes": [],
             "subcategories": [],
             "examples": [
-                {"source_text": "Example text 1", "english": "Translation 1", "analysis": "Analysis 1", "human_verified": False},
-                {"source_text": "Example text 2", "english": "Translation 2", "analysis": "Analysis 2", "human_verified": False}
-            ]
+                {
+                    "source_text": "Example text 1",
+                    "english": "Translation 1",
+                    "analysis": "Analysis 1",
+                    "human_verified": False,
+                },
+                {
+                    "source_text": "Example text 2",
+                    "english": "Translation 2",
+                    "analysis": "Analysis 2",
+                    "human_verified": False,
+                },
+            ],
         }
 
         post_response = await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology",
-            json=category_data
+            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
         )
         assert post_response.status_code == 200, f"Setup failed: {post_response.text}"
 
         # Verify the first example
         verify_response = await async_client.patch(
             f"/api/grammar/{clean_test_language}/categories/phonology/examples/0/verify",
-            json={"human_verified": True}
+            json={"human_verified": True},
         )
         assert verify_response.status_code == 200, f"Verify failed: {verify_response.text}"
 
@@ -438,9 +472,7 @@ class TestExampleVerification:
 
     @pytest.mark.asyncio
     async def test_verify_example_invalid_index(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         Should return 400 for out-of-range example index.
@@ -451,28 +483,25 @@ class TestExampleVerification:
             "subcategories": [],
             "examples": [
                 {"source_text": "Ex 1", "english": "En 1", "analysis": "", "human_verified": False},
-                {"source_text": "Ex 2", "english": "En 2", "analysis": "", "human_verified": False}
-            ]
+                {"source_text": "Ex 2", "english": "En 2", "analysis": "", "human_verified": False},
+            ],
         }
 
         await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology",
-            json=category_data
+            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
         )
 
         # Try to verify index 5 (out of range)
         response = await async_client.patch(
             f"/api/grammar/{clean_test_language}/categories/phonology/examples/5/verify",
-            json={"human_verified": True}
+            json={"human_verified": True},
         )
         assert response.status_code == 400
         assert "out of range" in response.json()["detail"]
 
     @pytest.mark.asyncio
     async def test_verify_example_toggle_off(
-        self,
-        async_client: AsyncClient,
-        clean_test_language: str
+        self, async_client: AsyncClient, clean_test_language: str
     ):
         """
         Should be able to un-verify an example.
@@ -481,24 +510,25 @@ class TestExampleVerification:
         category_data = {
             "notes": [],
             "subcategories": [],
-            "examples": [{"source_text": "Test", "english": "Test", "analysis": "", "human_verified": False}]
+            "examples": [
+                {"source_text": "Test", "english": "Test", "analysis": "", "human_verified": False}
+            ],
         }
 
         await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology",
-            json=category_data
+            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
         )
 
         # Verify it
         await async_client.patch(
             f"/api/grammar/{clean_test_language}/categories/phonology/examples/0/verify",
-            json={"human_verified": True}
+            json={"human_verified": True},
         )
 
         # Un-verify it
         response = await async_client.patch(
             f"/api/grammar/{clean_test_language}/categories/phonology/examples/0/verify",
-            json={"human_verified": False}
+            json={"human_verified": False},
         )
         assert response.status_code == 200
         assert response.json()["human_verified"] is False

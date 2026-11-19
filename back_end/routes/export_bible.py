@@ -6,15 +6,19 @@ Exports translation data for a selected language to USFM files,
 one file per book, written directly to a user-specified directory.
 """
 
-import os
-import re
+import asyncio
 import logging
-from fastapi import APIRouter, HTTPException, Depends
+import re
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from db_connector.connection import MongoDBConnector
+
 from constants import Collection
-from .dependencies import get_db, api_error
+from db_connector.connection import MongoDBConnector
 from utils.usfm_parser.usfm_book_codes import USFM_BOOK_DATA
+
+from .dependencies import api_error, get_db, resolve_writable_dir
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -45,7 +49,7 @@ def _build_usfm_content(
         return []
 
     usfm_code, display_name, _ = entry
-    resolved_name = book_name if book_name else display_name
+    resolved_name = book_name or display_name
 
     lines: list[str] = [
         f"\\id {usfm_code} {lang_name}",
@@ -83,10 +87,7 @@ class ExportResponse(BaseModel):
 
 
 @router.post("/export-usfm", response_model=ExportResponse)
-async def export_usfm(
-    request: ExportRequest,
-    db: MongoDBConnector = Depends(get_db)
-):
+async def export_usfm(request: ExportRequest, db: MongoDBConnector = Depends(get_db)):
     """
     Export all books for a language to USFM files in the specified directory.
 
@@ -100,8 +101,7 @@ async def export_usfm(
         )
         if not language_doc:
             raise HTTPException(
-                status_code=400,
-                detail=f"Language '{request.language_code}' not found"
+                status_code=400, detail=f"Language '{request.language_code}' not found"
             )
         if language_doc.get("is_base_language"):
             raise HTTPException(status_code=400, detail="Cannot export base language")
@@ -109,17 +109,10 @@ async def export_usfm(
         lang_name = language_doc.get("language_name", request.language_code)
 
         # 2. Sanitize language_code for filename use (prevent path traversal)
-        safe_lang = re.sub(r'[^a-z0-9_]', '_', request.language_code.lower())
+        safe_lang = re.sub(r"[^a-z0-9_]", "_", request.language_code.lower())
 
         # 3. Validate output_dir
-        real_path = os.path.realpath(request.output_dir)
-        if not os.path.isdir(real_path):
-            raise HTTPException(
-                status_code=400,
-                detail="output_dir does not exist or is not a directory"
-            )
-        if not os.access(real_path, os.W_OK):
-            raise HTTPException(status_code=400, detail="output_dir is not writable")
+        real_path = await asyncio.to_thread(resolve_writable_dir, request.output_dir)
 
         # 4. Single query for all verses — no N+1 per-book loop
         cursor = db.get_collection(Collection.BIBLE_TEXTS).find(
@@ -165,10 +158,9 @@ async def export_usfm(
                 continue
 
             filename = f"{order:03d}-{usfm_code}{safe_lang}.usfm"
-            filepath = os.path.join(real_path, filename)
-
-            with open(filepath, "w", encoding="utf-8") as f:
-                f.write("\n".join(lines))
+            await asyncio.to_thread(
+                Path(real_path, filename).write_text, "\n".join(lines), encoding="utf-8"
+            )
 
             files_written += 1
 
@@ -181,4 +173,4 @@ async def export_usfm(
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Export USFM for {request.language_code}", e)
+        raise api_error(f"Export USFM for {request.language_code}", e) from e

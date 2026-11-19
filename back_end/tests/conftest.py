@@ -1,10 +1,10 @@
 # tests/conftest.py
 """Pytest configuration for USFM parser tests."""
 
-import sys
 import os
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -16,8 +16,8 @@ backend_dir = Path(__file__).parent.parent
 if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
 
-from shared.logging_setup import install_logging
 from db_connector.auth_probe import AuthEnforcementError, verify_auth_enforced
+from shared.logging_setup import install_logging
 
 install_logging()
 
@@ -49,10 +49,21 @@ def _ensure_mongod():
         (db_path / "mongod.lock").unlink(missing_ok=True)
 
         proc = subprocess.Popen(
-            [str(mongod_bin), "--port", "27019", "--dbpath", str(db_path), "--bind_ip", "127.0.0.1", "--auth"],
+            [
+                str(mongod_bin),
+                "--port",
+                "27019",
+                "--dbpath",
+                str(db_path),
+                "--bind_ip",
+                "127.0.0.1",
+                "--auth",
+            ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env={**os.environ, "GLIBC_TUNABLES": "glibc.pthread.rseq=0"} if sys.platform == "linux" else {**os.environ},
+            env={**os.environ, "GLIBC_TUNABLES": "glibc.pthread.rseq=0"}
+            if sys.platform == "linux"
+            else {**os.environ},
         )
 
         # Poll until port opens or process dies

@@ -1,6 +1,4 @@
-import pytest
-
-from shared.model_registry import get_context_window, supports_thinking, ALL_MODELS
+from shared.model_registry import ALL_MODELS, get_context_window, supports_thinking
 
 
 class TestContextWindows:

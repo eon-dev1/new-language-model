@@ -6,8 +6,8 @@ This is the static instruction set — it does not contain data.
 Data context from MongoDB is assembled separately by utils/chat_context.py.
 """
 
-import pathlib
 import logging
+import pathlib
 
 logger = logging.getLogger(__name__)
 

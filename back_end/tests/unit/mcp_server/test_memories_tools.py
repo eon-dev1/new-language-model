@@ -12,7 +12,6 @@ Data setup (from conftest):
 
 import pytest
 
-
 # =============================================================================
 # list_language_notes
 # =============================================================================
@@ -212,9 +211,7 @@ class TestSearchLanguageNotes:
         assert len(notes) >= 2
         # Verify descending updated_at order
         for i in range(len(notes) - 1):
-            assert (notes[i].get("updated_at") or "") >= (
-                notes[i + 1].get("updated_at") or ""
-            )
+            assert (notes[i].get("updated_at") or "") >= (notes[i + 1].get("updated_at") or "")
 
     @pytest.mark.asyncio
     async def test_match_in_title_only(self, mock_mcp_db):
@@ -297,9 +294,7 @@ class TestListCorrectionLog:
         """content_type filter returns only matching entries."""
         from mcp_server.tools.memories import list_correction_log
 
-        result = await list_correction_log(
-            mock_mcp_db, "heb", content_type="dictionary_entry"
-        )
+        result = await list_correction_log(mock_mcp_db, "heb", content_type="dictionary_entry")
 
         assert result["total"] == 1
         assert result["entries"][0]["content_type"] == "dictionary_entry"
@@ -347,9 +342,7 @@ class TestListCorrectionLog:
         """Invalid content_type returns error_response."""
         from mcp_server.tools.memories import list_correction_log
 
-        result = await list_correction_log(
-            mock_mcp_db, "heb", content_type="invalid_type"
-        )
+        result = await list_correction_log(mock_mcp_db, "heb", content_type="invalid_type")
 
         assert "error" in result
         assert result["error"]["code"] == "invalid_input"
@@ -502,9 +495,7 @@ class TestSearchCorrectionLog:
         """Empty search + content_type filter returns all entries of that type."""
         from mcp_server.tools.memories import search_correction_log
 
-        result = await search_correction_log(
-            mock_mcp_db, "heb", "", content_type="bible_verse"
-        )
+        result = await search_correction_log(mock_mcp_db, "heb", "", content_type="bible_verse")
 
         assert "error" not in result
         assert result["total"] == 3

@@ -7,21 +7,23 @@ USFM import from bundled data. Designed for future extensibility — additional
 base languages (Hebrew, Greek) slot in by adding constants and a branch.
 """
 
-from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel
-from pathlib import Path
-from datetime import datetime, timezone
 import logging
+from datetime import UTC, datetime
+from pathlib import Path
 
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from constants import Collection
 from db_connector.connection import MongoDBConnector
+from utils.phrase_index.builder import build_phrase_index
 from utils.usfm_parser.usfm_importer import (
     import_usfm_directory_to_mongodb,
-    sync_bible_books_from_texts
+    sync_bible_books_from_texts,
 )
 from utils.word_index.builder import build_word_index
-from utils.phrase_index.builder import build_phrase_index
-from constants import Collection
-from .dependencies import get_db, api_error
+
+from .dependencies import api_error, get_db
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -59,8 +61,7 @@ class EnsureBaseLanguageResponse(BaseModel):
 
 @router.post("/ensure-base-language", response_model=EnsureBaseLanguageResponse)
 async def ensure_base_language(
-    request: EnsureBaseLanguageRequest,
-    db: MongoDBConnector = Depends(get_db)
+    request: EnsureBaseLanguageRequest, db: MongoDBConnector = Depends(get_db)
 ):
     """
     Ensure the selected base language is loaded in the database.
@@ -74,17 +75,16 @@ async def ensure_base_language(
             detail=(
                 f"Unsupported base language: '{request.language_code}'. "
                 f"Currently supported: {sorted(SUPPORTED_BASE_LANGUAGES)}"
-            )
+            ),
         )
 
     database = db.get_database()
     languages_collection = database[Collection.LANGUAGES]
 
     # ── Fast path: already fully loaded ───────────────────────────────────────
-    existing = await languages_collection.find_one({
-        "language_code": ENGLISH_LANGUAGE_CODE,
-        "base_language_load_complete": True
-    })
+    existing = await languages_collection.find_one(
+        {"language_code": ENGLISH_LANGUAGE_CODE, "base_language_load_complete": True}
+    )
     if existing:
         logger.info("English base language already loaded — returning fast path")
         return EnsureBaseLanguageResponse(
@@ -95,14 +95,14 @@ async def ensure_base_language(
             verses_imported=0,
             verses_updated=0,
             books_processed=0,
-            warnings=[]
+            warnings=[],
         )
 
     # ── Validate bundled USFM path ─────────────────────────────────────────────
     if not BUNDLED_ENGLISH_USFM.exists():
         raise HTTPException(
             status_code=500,
-            detail=f"Bundled English USFM data not found at: {BUNDLED_ENGLISH_USFM}"
+            detail=f"Bundled English USFM data not found at: {BUNDLED_ENGLISH_USFM}",
         )
 
     logger.info(f"Starting English base language import from {BUNDLED_ENGLISH_USFM}")
@@ -123,10 +123,9 @@ async def ensure_base_language(
         # base_language_load_complete is written ONLY here, on full success.
         # $setOnInsert fields apply only when a new document is created.
         bible_texts = database[Collection.BIBLE_TEXTS]
-        verses_verified = await bible_texts.count_documents({
-            "language_code": ENGLISH_LANGUAGE_CODE,
-            "human_verified": True
-        })
+        verses_verified = await bible_texts.count_documents(
+            {"language_code": ENGLISH_LANGUAGE_CODE, "human_verified": True}
+        )
 
         await languages_collection.update_one(
             {"language_code": ENGLISH_LANGUAGE_CODE},
@@ -142,16 +141,16 @@ async def ensure_base_language(
                         "books_completed": 0,
                         "verses_translated": total_verses,
                         "verses_verified": verses_verified,
-                        "last_updated": datetime.now(timezone.utc)
+                        "last_updated": datetime.now(UTC),
                     },
                     "metadata.creator": "bundled_import",
                 },
                 "$setOnInsert": {
-                    "created_at": datetime.now(timezone.utc),
+                    "created_at": datetime.now(UTC),
                     "status": "active",
-                }
+                },
             },
-            upsert=True
+            upsert=True,
         )
         logger.info(f"English language document upserted ({total_verses} total verses)")
 
@@ -175,9 +174,7 @@ async def ensure_base_language(
             logger.warning(f"Phrase index build failed (non-fatal): {e}")
 
         try:
-            synced = await sync_bible_books_from_texts(
-                ENGLISH_LANGUAGE_CODE, db
-            )
+            synced = await sync_bible_books_from_texts(ENGLISH_LANGUAGE_CODE, db)
             logger.info(f"bible_books sync: {synced} books")
         except Exception as e:
             warnings.append("Bible books sync failed")
@@ -197,10 +194,10 @@ async def ensure_base_language(
             verses_imported=result.verses_imported,
             verses_updated=result.verses_updated,
             books_processed=result.books_processed,
-            warnings=warnings
+            warnings=warnings,
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error("Ensure base language (English)", e)
+        raise api_error("Ensure base language (English)", e) from e

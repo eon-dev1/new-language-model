@@ -10,7 +10,6 @@ system prompt from shared/system_prompt.py.
 """
 
 import logging
-from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -75,9 +74,7 @@ async def assemble_context(
 async def _get_language_metadata(db, language_code: str) -> str | None:
     try:
         coll = db.get_collection("languages")
-        doc = await coll.find_one(
-            {"language_code": language_code.lower()}
-        )
+        doc = await coll.find_one({"language_code": language_code.lower()})
         if not doc:
             return None
 
@@ -103,24 +100,26 @@ async def _get_language_metadata(db, language_code: str) -> str | None:
         return None
 
 
-async def _get_bible_context(
-    db, language_code: str, book_code: str, chapter: int
-) -> str | None:
+async def _get_bible_context(db, language_code: str, book_code: str, chapter: int) -> str | None:
     try:
         coll = db.get_collection("bible_texts")
 
-        english_cursor = coll.find({
-            "language_code": "english",
-            "book_code": book_code,
-            "chapter": chapter,
-        }).sort("verse", 1)
+        english_cursor = coll.find(
+            {
+                "language_code": "english",
+                "book_code": book_code,
+                "chapter": chapter,
+            }
+        ).sort("verse", 1)
         english_verses = await english_cursor.to_list(length=200)
 
-        target_cursor = coll.find({
-            "language_code": language_code.lower(),
-            "book_code": book_code,
-            "chapter": chapter,
-        }).sort("verse", 1)
+        target_cursor = coll.find(
+            {
+                "language_code": language_code.lower(),
+                "book_code": book_code,
+                "chapter": chapter,
+            }
+        ).sort("verse", 1)
         target_verses = await target_cursor.to_list(length=200)
 
         if not english_verses and not target_verses:
@@ -148,9 +147,7 @@ async def _get_bible_context(
 async def _get_dictionary_context(db, language_code: str) -> str | None:
     try:
         coll = db.get_collection("dictionaries")
-        doc = await coll.find_one(
-            {"language_code": language_code.lower()}
-        )
+        doc = await coll.find_one({"language_code": language_code.lower()})
         if not doc:
             return None
 
@@ -177,9 +174,7 @@ async def _get_dictionary_context(db, language_code: str) -> str | None:
 async def _get_grammar_context(db, language_code: str) -> str | None:
     try:
         coll = db.get_collection("grammar_systems")
-        doc = await coll.find_one(
-            {"language_code": language_code.lower()}
-        )
+        doc = await coll.find_one({"language_code": language_code.lower()})
         if not doc:
             return None
 

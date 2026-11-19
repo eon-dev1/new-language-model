@@ -8,15 +8,17 @@ Provides endpoints to:
 - Update human_verified status for categories, subcategories, notes, examples
 """
 
-from fastapi import APIRouter, HTTPException, Path, Body, Depends
-from pydantic import BaseModel, Field
-from typing import List, Optional, Any
-from datetime import datetime, timezone
 import logging
+from datetime import UTC, datetime
+from typing import Any
 
-from db_connector.connection import MongoDBConnector
+from fastapi import APIRouter, Body, Depends, HTTPException, Path
+from pydantic import BaseModel, Field
+
 from constants import Collection
-from .dependencies import get_db, api_error
+from db_connector.connection import MongoDBConnector
+
+from .dependencies import api_error, get_db
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -24,41 +26,47 @@ logger = logging.getLogger(__name__)
 
 # --- Pydantic Models ---
 
+
 class GrammarCategory(BaseModel):
     """Flat grammar category."""
+
     name: str
     description: str = ""
-    subcategories: List[Any] = []  # str or {name, content, examples, human_verified}
-    notes: List[Any] = []  # str (legacy) or {text, human_verified} (new format)
-    examples: List[Any] = []  # str or {source_text, english, analysis, human_verified}
-    ai_confidence: Optional[float] = None
+    subcategories: list[Any] = []  # str or {name, content, examples, human_verified}
+    notes: list[Any] = []  # str (legacy) or {text, human_verified} (new format)
+    examples: list[Any] = []  # str or {source_text, english, analysis, human_verified}
+    ai_confidence: float | None = None
     human_verified: bool = False
-    updated_at: Optional[datetime] = None
+    updated_at: datetime | None = None
 
 
 class CategoriesResponse(BaseModel):
     """Response containing grammar categories."""
+
     language_code: str
-    categories: List[GrammarCategory]
+    categories: list[GrammarCategory]
     count: int
 
 
 class SubcategoryData(BaseModel):
     """Structured subcategory with content and examples."""
+
     name: str
     content: str = ""
-    examples: List[str] = []
+    examples: list[str] = []
     human_verified: bool = False
 
 
 class NoteData(BaseModel):
     """Structured note with verification status."""
+
     text: str
     human_verified: bool = False
 
 
 class ExampleData(BaseModel):
     """Structured example with source, translation, and analysis."""
+
     source_text: str = ""  # Language-agnostic (replaces legacy 'bughotu')
     english: str = ""
     analysis: str = ""
@@ -71,13 +79,15 @@ class UpdateCategoryRequest(BaseModel):
     Write path accepts rich format only. Read path handles both
     legacy flat strings and rich objects via GrammarCategory.
     """
-    notes: List[NoteData] = Field(default=[])  # Rich format with verification
-    subcategories: List[SubcategoryData] = Field(default=[])  # Rich only
-    examples: List[ExampleData] = Field(default=[])           # Rich only
+
+    notes: list[NoteData] = Field(default=[])  # Rich format with verification
+    subcategories: list[SubcategoryData] = Field(default=[])  # Rich only
+    examples: list[ExampleData] = Field(default=[])  # Rich only
 
 
 class UpdateCategoryResponse(BaseModel):
     """Response confirming category update."""
+
     success: bool
     category_name: str
     language_code: str
@@ -86,11 +96,13 @@ class UpdateCategoryResponse(BaseModel):
 
 class VerifyRequest(BaseModel):
     """Request to update verification status of any grammar item."""
+
     human_verified: bool
 
 
 class VerifyResponseBase(BaseModel):
     """Shared fields for all grammar verify responses."""
+
     success: bool
     category_name: str
     language_code: str
@@ -120,10 +132,11 @@ VALID_CATEGORIES = ["phonology", "morphology", "syntax", "semantics", "discourse
 
 # --- Endpoints ---
 
+
 @router.get("/grammar/{language}/categories", response_model=CategoriesResponse)
 async def get_grammar_categories(
     language: str = Path(..., description="Language code (e.g., 'kope', 'french')"),
-    db: MongoDBConnector = Depends(get_db)
+    db: MongoDBConnector = Depends(get_db),
 ) -> CategoriesResponse:
     """
     Fetch all grammar categories for a language.
@@ -138,7 +151,7 @@ async def get_grammar_categories(
         HTTPException: 500 on database error
     """
     try:
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
         database = db.get_database()
         grammar_systems = database[Collection.GRAMMAR_SYSTEMS]
 
@@ -151,43 +164,45 @@ async def get_grammar_categories(
             return CategoriesResponse(
                 language_code=language_code,
                 categories=empty_categories,
-                count=len(empty_categories)
+                count=len(empty_categories),
             )
 
         categories = []
         for category_name in VALID_CATEGORIES:
             cat_data = doc.get("categories", {}).get(category_name, {})
-            categories.append(GrammarCategory(
-                name=category_name,
-                description=cat_data.get("description", ""),
-                subcategories=cat_data.get("subcategories", []),
-                notes=cat_data.get("notes", []),
-                examples=cat_data.get("examples", []),
-                ai_confidence=cat_data.get("ai_confidence"),
-                human_verified=cat_data.get("human_verified", False),
-                updated_at=cat_data.get("updated_at")
-            ))
+            categories.append(
+                GrammarCategory(
+                    name=category_name,
+                    description=cat_data.get("description", ""),
+                    subcategories=cat_data.get("subcategories", []),
+                    notes=cat_data.get("notes", []),
+                    examples=cat_data.get("examples", []),
+                    ai_confidence=cat_data.get("ai_confidence"),
+                    human_verified=cat_data.get("human_verified", False),
+                    updated_at=cat_data.get("updated_at"),
+                )
+            )
 
         logger.info(f"Retrieved {len(categories)} grammar categories for {language_code}")
 
         return CategoriesResponse(
-            language_code=language_code,
-            categories=categories,
-            count=len(categories)
+            language_code=language_code, categories=categories, count=len(categories)
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Fetch grammar categories for {language}", e)
+        raise api_error(f"Fetch grammar categories for {language}", e) from e
 
 
-@router.post("/grammar/{language}/categories/{category_name}", response_model=UpdateCategoryResponse)
+@router.post(
+    "/grammar/{language}/categories/{category_name}", response_model=UpdateCategoryResponse
+)
 async def update_grammar_category(
     language: str = Path(..., description="Language code"),
     category_name: str = Path(..., description="Category name (phonology, morphology, etc.)"),
     request: UpdateCategoryRequest = Body(...),
-    db: MongoDBConnector = Depends(get_db)
+    db: MongoDBConnector = Depends(get_db),
 ) -> UpdateCategoryResponse:
     """
     Update grammar category content.
@@ -210,10 +225,10 @@ async def update_grammar_category(
         if category_name not in VALID_CATEGORIES:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid category: {category_name}. Must be one of: {VALID_CATEGORIES}"
+                detail=f"Invalid category: {category_name}. Must be one of: {VALID_CATEGORIES}",
             )
 
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
         database = db.get_database()
         grammar_systems = database[Collection.GRAMMAR_SYSTEMS]
 
@@ -225,36 +240,35 @@ async def update_grammar_category(
             logger.info(f"Creating new grammar system for {language_code}")
             new_doc = {
                 "language_code": language_code,
-                "language_name": language_code.replace('_', ' ').title(),
+                "language_name": language_code.replace("_", " ").title(),
                 "grammar_system_name": f"{language_code.replace('_', ' ').title()} Grammar System",
-                "created_at": datetime.now(timezone.utc),
+                "created_at": datetime.now(UTC),
                 "categories": {
                     cat: {
                         "description": "",
                         "subcategories": [],
                         "notes": [],
                         "examples": [],
-                        "human_verified": False
-                    } for cat in VALID_CATEGORIES
+                        "human_verified": False,
+                    }
+                    for cat in VALID_CATEGORIES
                 },
                 "metadata": {
                     "version": "1.0",
                     "status": "active",
                     "description": f"Grammar system for {language_code}",
-                }
+                },
             }
             await grammar_systems.insert_one(new_doc)
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         # Update the specific category with rich structures
         result = await grammar_systems.update_one(
             {"language_code": language_code},
             {
                 "$set": {
-                    f"categories.{category_name}.notes": [
-                        n.model_dump() for n in request.notes
-                    ],
+                    f"categories.{category_name}.notes": [n.model_dump() for n in request.notes],
                     f"categories.{category_name}.subcategories": [
                         s.model_dump() for s in request.subcategories
                     ],
@@ -262,38 +276,34 @@ async def update_grammar_category(
                         e.model_dump() for e in request.examples
                     ],
                     f"categories.{category_name}.human_verified": True,
-                    f"categories.{category_name}.updated_at": now
+                    f"categories.{category_name}.updated_at": now,
                 }
-            }
+            },
         )
 
         if result.modified_count == 0 and result.matched_count == 0:
-            raise HTTPException(
-                status_code=500,
-                detail="Failed to update category"
-            )
+            raise HTTPException(status_code=500, detail="Failed to update category")
 
         logger.info(f"Updated grammar category '{category_name}' for {language_code}")
 
         return UpdateCategoryResponse(
-            success=True,
-            category_name=category_name,
-            language_code=language_code,
-            action="updated"
+            success=True, category_name=category_name, language_code=language_code, action="updated"
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Update grammar category {category_name} for {language}", e)
+        raise api_error(f"Update grammar category {category_name} for {language}", e) from e
 
 
-@router.patch("/grammar/{language}/categories/{category_name}/verify", response_model=VerifyCategoryResponse)
+@router.patch(
+    "/grammar/{language}/categories/{category_name}/verify", response_model=VerifyCategoryResponse
+)
 async def verify_grammar_category(
     language: str = Path(..., description="Language code"),
     category_name: str = Path(..., description="Category name"),
     request: VerifyRequest = Body(...),
-    db: MongoDBConnector = Depends(get_db)
+    db: MongoDBConnector = Depends(get_db),
 ) -> VerifyCategoryResponse:
     """
     Update human_verified status for a grammar category.
@@ -313,10 +323,10 @@ async def verify_grammar_category(
         if category_name not in VALID_CATEGORIES:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid category: {category_name}. Must be one of: {VALID_CATEGORIES}"
+                detail=f"Invalid category: {category_name}. Must be one of: {VALID_CATEGORIES}",
             )
 
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
 
         database = db.get_database()
         grammar_systems = database[Collection.GRAMMAR_SYSTEMS]
@@ -325,16 +335,12 @@ async def verify_grammar_category(
         doc = await grammar_systems.find_one({"language_code": language_code})
 
         if not doc:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Grammar system not found for {language}"
-            )
+            raise HTTPException(status_code=404, detail=f"Grammar system not found for {language}")
 
         # Check category exists
         if not doc.get("categories", {}).get(category_name):
             raise HTTPException(
-                status_code=404,
-                detail=f"Category '{category_name}' not found in grammar"
+                status_code=404, detail=f"Category '{category_name}' not found in grammar"
             )
 
         # Update verification status
@@ -343,16 +349,13 @@ async def verify_grammar_category(
             {
                 "$set": {
                     f"categories.{category_name}.human_verified": request.human_verified,
-                    f"categories.{category_name}.updated_at": datetime.now(timezone.utc)
+                    f"categories.{category_name}.updated_at": datetime.now(UTC),
                 }
-            }
+            },
         )
 
         if result.modified_count == 0 and result.matched_count == 0:
-            raise HTTPException(
-                status_code=500,
-                detail="Failed to update verification status"
-            )
+            raise HTTPException(status_code=500, detail="Failed to update verification status")
 
         logger.info(
             f"Updated verification for '{category_name}' in "
@@ -363,25 +366,25 @@ async def verify_grammar_category(
             success=True,
             category_name=category_name,
             language_code=language_code,
-            human_verified=request.human_verified
+            human_verified=request.human_verified,
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Verify grammar category {category_name} for {language}", e)
+        raise api_error(f"Verify grammar category {category_name} for {language}", e) from e
 
 
 @router.patch(
     "/grammar/{language}/categories/{category_name}/subcategories/{index}/verify",
-    response_model=VerifySubcategoryResponse
+    response_model=VerifySubcategoryResponse,
 )
 async def verify_grammar_subcategory(
     language: str = Path(..., description="Language code"),
     category_name: str = Path(..., description="Category name"),
     index: int = Path(..., ge=0, description="Subcategory index"),
     request: VerifyRequest = Body(...),
-    db: MongoDBConnector = Depends(get_db)
+    db: MongoDBConnector = Depends(get_db),
 ) -> VerifySubcategoryResponse:
     """
     Update the human_verified status for a specific subcategory.
@@ -402,10 +405,10 @@ async def verify_grammar_subcategory(
         if category_name not in VALID_CATEGORIES:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid category: {category_name}. Must be one of: {VALID_CATEGORIES}"
+                detail=f"Invalid category: {category_name}. Must be one of: {VALID_CATEGORIES}",
             )
 
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
 
         database = db.get_database()
         grammar_systems = database[Collection.GRAMMAR_SYSTEMS]
@@ -414,28 +417,28 @@ async def verify_grammar_subcategory(
         doc = await grammar_systems.find_one({"language_code": language_code})
 
         if not doc:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Grammar system not found for {language}"
-            )
+            raise HTTPException(status_code=404, detail=f"Grammar system not found for {language}")
 
         # Check category and subcategory exist
         category = doc.get("categories", {}).get(category_name)
         if not category:
             raise HTTPException(
-                status_code=404,
-                detail=f"Category '{category_name}' not found in grammar"
+                status_code=404, detail=f"Category '{category_name}' not found in grammar"
             )
 
         subcategories = category.get("subcategories", [])
         if index >= len(subcategories):
             raise HTTPException(
                 status_code=400,
-                detail=f"Subcategory index {index} out of range (0-{len(subcategories) - 1})"
+                detail=f"Subcategory index {index} out of range (0-{len(subcategories) - 1})",
             )
 
         subcategory = subcategories[index]
-        subcategory_name = subcategory.get("name", f"Subcategory {index}") if isinstance(subcategory, dict) else str(subcategory)
+        subcategory_name = (
+            subcategory.get("name", f"Subcategory {index}")
+            if isinstance(subcategory, dict)
+            else str(subcategory)
+        )
 
         # Update verification status for the specific subcategory
         result = await grammar_systems.update_one(
@@ -443,15 +446,14 @@ async def verify_grammar_subcategory(
             {
                 "$set": {
                     f"categories.{category_name}.subcategories.{index}.human_verified": request.human_verified,
-                    f"categories.{category_name}.updated_at": datetime.now(timezone.utc)
+                    f"categories.{category_name}.updated_at": datetime.now(UTC),
                 }
-            }
+            },
         )
 
         if result.modified_count == 0 and result.matched_count == 0:
             raise HTTPException(
-                status_code=500,
-                detail="Failed to update subcategory verification status"
+                status_code=500, detail="Failed to update subcategory verification status"
             )
 
         logger.info(
@@ -465,25 +467,25 @@ async def verify_grammar_subcategory(
             subcategory_index=index,
             subcategory_name=subcategory_name,
             language_code=language_code,
-            human_verified=request.human_verified
+            human_verified=request.human_verified,
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Verify subcategory {index} in {category_name} for {language}", e)
+        raise api_error(f"Verify subcategory {index} in {category_name} for {language}", e) from e
 
 
 @router.patch(
     "/grammar/{language}/categories/{category_name}/notes/{index}/verify",
-    response_model=VerifyNoteResponse
+    response_model=VerifyNoteResponse,
 )
 async def verify_grammar_note(
     language: str = Path(..., description="Language code"),
     category_name: str = Path(..., description="Category name"),
     index: int = Path(..., ge=0, description="Note index"),
     request: VerifyRequest = Body(...),
-    db: MongoDBConnector = Depends(get_db)
+    db: MongoDBConnector = Depends(get_db),
 ) -> VerifyNoteResponse:
     """
     Update the human_verified status for a specific note.
@@ -504,10 +506,10 @@ async def verify_grammar_note(
         if category_name not in VALID_CATEGORIES:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid category: {category_name}. Must be one of: {VALID_CATEGORIES}"
+                detail=f"Invalid category: {category_name}. Must be one of: {VALID_CATEGORIES}",
             )
 
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
 
         database = db.get_database()
         grammar_systems = database[Collection.GRAMMAR_SYSTEMS]
@@ -516,24 +518,19 @@ async def verify_grammar_note(
         doc = await grammar_systems.find_one({"language_code": language_code})
 
         if not doc:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Grammar system not found for {language}"
-            )
+            raise HTTPException(status_code=404, detail=f"Grammar system not found for {language}")
 
         # Check category and notes exist
         category = doc.get("categories", {}).get(category_name)
         if not category:
             raise HTTPException(
-                status_code=404,
-                detail=f"Category '{category_name}' not found in grammar"
+                status_code=404, detail=f"Category '{category_name}' not found in grammar"
             )
 
         notes = category.get("notes", [])
         if index >= len(notes):
             raise HTTPException(
-                status_code=400,
-                detail=f"Note index {index} out of range (0-{len(notes) - 1})"
+                status_code=400, detail=f"Note index {index} out of range (0-{len(notes) - 1})"
             )
 
         # Update verification status for the specific note
@@ -542,16 +539,13 @@ async def verify_grammar_note(
             {
                 "$set": {
                     f"categories.{category_name}.notes.{index}.human_verified": request.human_verified,
-                    f"categories.{category_name}.updated_at": datetime.now(timezone.utc)
+                    f"categories.{category_name}.updated_at": datetime.now(UTC),
                 }
-            }
+            },
         )
 
         if result.modified_count == 0 and result.matched_count == 0:
-            raise HTTPException(
-                status_code=500,
-                detail="Failed to update note verification status"
-            )
+            raise HTTPException(status_code=500, detail="Failed to update note verification status")
 
         logger.info(
             f"Updated verification for note index {index} "
@@ -563,25 +557,25 @@ async def verify_grammar_note(
             category_name=category_name,
             note_index=index,
             language_code=language_code,
-            human_verified=request.human_verified
+            human_verified=request.human_verified,
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Verify note {index} in {category_name} for {language}", e)
+        raise api_error(f"Verify note {index} in {category_name} for {language}", e) from e
 
 
 @router.patch(
     "/grammar/{language}/categories/{category_name}/examples/{index}/verify",
-    response_model=VerifyExampleResponse
+    response_model=VerifyExampleResponse,
 )
 async def verify_grammar_example(
     language: str = Path(..., description="Language code"),
     category_name: str = Path(..., description="Category name"),
     index: int = Path(..., ge=0, description="Example index"),
     request: VerifyRequest = Body(...),
-    db: MongoDBConnector = Depends(get_db)
+    db: MongoDBConnector = Depends(get_db),
 ) -> VerifyExampleResponse:
     """
     Update the human_verified status for a specific example.
@@ -602,10 +596,10 @@ async def verify_grammar_example(
         if category_name not in VALID_CATEGORIES:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid category: {category_name}. Must be one of: {VALID_CATEGORIES}"
+                detail=f"Invalid category: {category_name}. Must be one of: {VALID_CATEGORIES}",
             )
 
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
 
         database = db.get_database()
         grammar_systems = database[Collection.GRAMMAR_SYSTEMS]
@@ -614,24 +608,20 @@ async def verify_grammar_example(
         doc = await grammar_systems.find_one({"language_code": language_code})
 
         if not doc:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Grammar system not found for {language}"
-            )
+            raise HTTPException(status_code=404, detail=f"Grammar system not found for {language}")
 
         # Check category and examples exist
         category = doc.get("categories", {}).get(category_name)
         if not category:
             raise HTTPException(
-                status_code=404,
-                detail=f"Category '{category_name}' not found in grammar"
+                status_code=404, detail=f"Category '{category_name}' not found in grammar"
             )
 
         examples = category.get("examples", [])
         if index >= len(examples):
             raise HTTPException(
                 status_code=400,
-                detail=f"Example index {index} out of range (0-{len(examples) - 1})"
+                detail=f"Example index {index} out of range (0-{len(examples) - 1})",
             )
 
         # Update verification status for the specific example
@@ -640,15 +630,14 @@ async def verify_grammar_example(
             {
                 "$set": {
                     f"categories.{category_name}.examples.{index}.human_verified": request.human_verified,
-                    f"categories.{category_name}.updated_at": datetime.now(timezone.utc)
+                    f"categories.{category_name}.updated_at": datetime.now(UTC),
                 }
-            }
+            },
         )
 
         if result.modified_count == 0 and result.matched_count == 0:
             raise HTTPException(
-                status_code=500,
-                detail="Failed to update example verification status"
+                status_code=500, detail="Failed to update example verification status"
             )
 
         logger.info(
@@ -661,10 +650,10 @@ async def verify_grammar_example(
             category_name=category_name,
             example_index=index,
             language_code=language_code,
-            human_verified=request.human_verified
+            human_verified=request.human_verified,
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Verify example {index} in {category_name} for {language}", e)
+        raise api_error(f"Verify example {index} in {category_name} for {language}", e) from e

@@ -19,10 +19,8 @@ import functools
 import logging
 import os
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, TypeVar
-
-T = TypeVar("T")
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +44,7 @@ def _warn_wal_unavailable(db_path: Path, mode: str) -> None:
     )
 
 
-def _run(db_path: Path, fn: Callable[[sqlite3.Connection], T], write: bool = False) -> T:
+def _run[T](db_path: Path, fn: Callable[[sqlite3.Connection], T], write: bool = False) -> T:
     """
     Synchronously open ``db_path``, apply the PRAGMAs, run ``fn(conn)`` inside
     one transaction, commit it, and close the connection — all on one thread.
@@ -112,7 +110,7 @@ def _run(db_path: Path, fn: Callable[[sqlite3.Connection], T], write: bool = Fal
             conn.close()
 
 
-async def run_db(
+async def run_db[T](
     fn: Callable[[sqlite3.Connection], T],
     db_path: Path | None = None,
     *,

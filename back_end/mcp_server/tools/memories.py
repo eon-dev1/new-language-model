@@ -14,7 +14,7 @@ Storage patterns:
 
 import math
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from constants import Collection
@@ -27,7 +27,7 @@ from mcp_server.tools.base import (
 
 VALID_CONTENT_TYPES = {"bible_verse", "dictionary_entry", "grammar_category"}
 
-_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
+_EPOCH = datetime.min.replace(tzinfo=UTC)
 
 
 async def list_language_notes(
@@ -148,7 +148,8 @@ async def search_language_notes(
     if search_term:
         search_lower = search_term.lower()
         matches = [
-            n for n in notes
+            n
+            for n in notes
             if search_lower in n.get("text", "").lower()
             or search_lower in n.get("title", "").lower()
         ]
@@ -243,10 +244,7 @@ async def list_correction_log(
     # Step 5: Fetch paginated entries, sorted by created_at DESC, _id DESC
     skip = (page - 1) * page_size
     entries_cursor = (
-        collection.find(query)
-        .sort([("created_at", -1), ("_id", -1)])
-        .skip(skip)
-        .limit(page_size)
+        collection.find(query).sort([("created_at", -1), ("_id", -1)]).skip(skip).limit(page_size)
     )
     entries = await entries_cursor.to_list(None)
 
@@ -334,11 +332,7 @@ async def search_correction_log(
     total = await collection.count_documents(query)
 
     # Step 6: Fetch entries sorted by created_at DESC
-    entries_cursor = (
-        collection.find(query)
-        .sort("created_at", -1)
-        .limit(limit)
-    )
+    entries_cursor = collection.find(query).sort("created_at", -1).limit(limit)
     entries = await entries_cursor.to_list(None)
 
     # Serialize _id to string

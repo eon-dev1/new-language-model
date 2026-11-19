@@ -12,7 +12,8 @@ The only difference is base_url and api_key.
 
 import logging
 from abc import ABC, abstractmethod
-from typing import Any, AsyncGenerator, Literal
+from collections.abc import AsyncGenerator
+from typing import Any, Literal
 
 import anthropic
 
@@ -38,7 +39,7 @@ class LLMProvider(ABC):
         tools: list[dict[str, Any]] | None = None,
         max_tokens: int = 4096,
         thinking_enabled: bool = False,
-    ) -> AsyncGenerator[dict[str, Any], None]:
+    ) -> AsyncGenerator[dict[str, Any]]:
         """
         Stream a chat completion.
 
@@ -59,8 +60,13 @@ class AnthropicProvider(LLMProvider):
     implement the Anthropic /v1/messages endpoint (e.g., llama.cpp).
     """
 
-    def __init__(self, api_key: str, model: str, base_url: str | None = None,
-                 provider_type: Literal["local", "openrouter"] = "openrouter"):
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        base_url: str | None = None,
+        provider_type: Literal["local", "openrouter"] = "openrouter",
+    ):
         kwargs: dict[str, Any] = {"api_key": api_key}
         if base_url:
             kwargs["base_url"] = base_url
@@ -82,7 +88,7 @@ class AnthropicProvider(LLMProvider):
                     "cache_control": {"type": "ephemeral"},
                 }
             ]
-        if "tools" in kwargs and kwargs["tools"]:
+        if kwargs.get("tools"):
             tools = list(kwargs["tools"])
             last_tool = dict(tools[-1])
             last_tool["cache_control"] = {"type": "ephemeral"}
@@ -96,7 +102,7 @@ class AnthropicProvider(LLMProvider):
         tools: list[dict[str, Any]] | None = None,
         max_tokens: int = 4096,
         thinking_enabled: bool = False,
-    ) -> AsyncGenerator[dict[str, Any], None]:
+    ) -> AsyncGenerator[dict[str, Any]]:
         kwargs: dict[str, Any] = {
             "model": self.model,
             "max_tokens": max_tokens,
@@ -129,11 +135,15 @@ class AnthropicProvider(LLMProvider):
             self._apply_prompt_caching(kwargs)
 
         if self.provider_type == "openrouter":
-            logger.info(f"[openrouter] stream_chat model={self.model} tools={len(kwargs.get('tools', []))} thinking={use_beta}")
+            logger.info(
+                f"[openrouter] stream_chat model={self.model} tools={len(kwargs.get('tools', []))} thinking={use_beta}"
+            )
 
         try:
             # Beta endpoint required when betas header is present (e.g. interleaved-thinking)
-            stream_method = self.client.beta.messages.stream if use_beta else self.client.messages.stream
+            stream_method = (
+                self.client.beta.messages.stream if use_beta else self.client.messages.stream
+            )
             async with stream_method(**kwargs) as stream:
                 async for event in stream:
                     if event.type == "content_block_delta":
@@ -143,13 +153,15 @@ class AnthropicProvider(LLMProvider):
                             yield {"type": "tool_input_delta", "content": event.delta.partial_json}
                         elif event.delta.type == "thinking_delta":
                             yield {"type": "thinking_delta", "content": event.delta.thinking}
-                    elif event.type == "content_block_start":
-                        if event.content_block.type == "tool_use":
-                            yield {
-                                "type": "tool_use_start",
-                                "id": event.content_block.id,
-                                "name": event.content_block.name,
-                            }
+                    elif (
+                        event.type == "content_block_start"
+                        and event.content_block.type == "tool_use"
+                    ):
+                        yield {
+                            "type": "tool_use_start",
+                            "id": event.content_block.id,
+                            "name": event.content_block.name,
+                        }
 
                 # Check final message for tool_use and thinking blocks
                 final = await stream.get_final_message()
@@ -178,7 +190,9 @@ class AnthropicProvider(LLMProvider):
                 ):
                     cache_creation = getattr(final.usage, "cache_creation_input_tokens", None) or 0
                     cache_read = getattr(final.usage, "cache_read_input_tokens", None) or 0
-                    logger.info(f"[cache] usage: input={final.usage.input_tokens} creation={cache_creation} read={cache_read}")
+                    logger.info(
+                        f"[cache] usage: input={final.usage.input_tokens} creation={cache_creation} read={cache_read}"
+                    )
                     if cache_read > 0:
                         logger.info(f"[cache] HIT: {cache_read} tokens read from cache")
                     elif cache_creation > 0:
@@ -249,19 +263,21 @@ def get_provider() -> LLMProvider:
 
         if get_api_format(model) == "openai":
             from utils.openai_provider import OpenAIProvider
-            return OpenAIProvider(api_key=api_key, model=model)
-        else:
-            return AnthropicProvider(
-                api_key=api_key, model=model,
-                base_url="https://openrouter.ai/api",
-                provider_type="openrouter",
-            )
 
-    elif provider_type == "local":
+            return OpenAIProvider(api_key=api_key, model=model)
+        return AnthropicProvider(
+            api_key=api_key,
+            model=model,
+            base_url="https://openrouter.ai/api",
+            provider_type="openrouter",
+        )
+
+    if provider_type == "local":
         base_url = config.get("local_base_url", "http://127.0.0.1:8080")
         model = config.get("local_model", "default")
         # Local servers don't need a real API key but the SDK requires one
-        return AnthropicProvider(api_key="local", model=model, base_url=base_url, provider_type="local")
+        return AnthropicProvider(
+            api_key="local", model=model, base_url=base_url, provider_type="local"
+        )
 
-    else:
-        raise ProviderConfigError(f"Unknown LLM provider: {provider_type}")
+    raise ProviderConfigError(f"Unknown LLM provider: {provider_type}")

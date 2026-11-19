@@ -8,6 +8,7 @@ file at the repo root, overwriting any existing one.
 
 Cross-platform: Mac, Linux, Windows.
 """
+
 from __future__ import annotations
 
 import json
@@ -101,9 +102,7 @@ def collect_frontend() -> str:
     if not npx:
         raise SystemExit("npx not found on PATH. Install Node.js.")
     if not (FRONTEND / "node_modules").exists():
-        raise SystemExit(
-            f"{FRONTEND / 'node_modules'} missing. Run `npm install` in front_end/."
-        )
+        raise SystemExit(f"{FRONTEND / 'node_modules'} missing. Run `npm install` in front_end/.")
 
     pkg = json.loads((FRONTEND / "package.json").read_text())
     self_id = f"{pkg['name']}@{pkg['version']}"

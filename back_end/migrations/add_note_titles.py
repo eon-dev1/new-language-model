@@ -79,8 +79,11 @@ async def run(apply: bool) -> int:
     mode = "APPLIED" if apply else "DRY RUN"
     logger.info(
         "%s: scanned %d docs, %d %s modified, %d notes backfilled",
-        mode, total_docs, docs_modified,
-        "were" if apply else "would be", notes_backfilled,
+        mode,
+        total_docs,
+        docs_modified,
+        "were" if apply else "would be",
+        notes_backfilled,
     )
 
     if apply:
@@ -88,7 +91,8 @@ async def run(apply: bool) -> int:
         if bad:
             logger.error(
                 "SELF-VERIFY FAILED: %d notes still lack a non-empty title after migration: %s",
-                len(bad), bad[:10],
+                len(bad),
+                bad[:10],
             )
             raise SystemExit(1)
         logger.info("SELF-VERIFY OK: every note has a non-empty title")
@@ -110,8 +114,11 @@ async def _verify_all_notes_have_title(collection) -> list[tuple[str, str]]:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--apply", action="store_true",
-                        help="Write changes and self-verify. Without this flag, runs in dry-run mode.")
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write changes and self-verify. Without this flag, runs in dry-run mode.",
+    )
     args = parser.parse_args()
     asyncio.run(run(apply=args.apply))
 

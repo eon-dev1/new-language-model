@@ -10,7 +10,7 @@ final assistant response are persisted to the chat_conversations collection.
 import json
 import logging
 import pathlib as _pathlib
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 from bson import ObjectId
 from fastapi import APIRouter
@@ -18,14 +18,16 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from db_connector.connection import get_mongodb_connector
-from shared.tool_registry import get_tools
-from shared.system_prompt import SYSTEM_PROMPT
-from shared.chat_config import load_config
 from shared.llm_tool_loop import (
-    run_tool_loop, get_context_window, CONVERSATIONS_COLLECTION, _append_message,
+    CONVERSATIONS_COLLECTION,
+    _append_message,
+    get_context_window,
+    run_tool_loop,
 )
-from utils.llm_provider import get_provider, ProviderConfigError
+from shared.system_prompt import SYSTEM_PROMPT
+from shared.tool_registry import get_tools
 from utils.chat_context import assemble_context
+from utils.llm_provider import ProviderConfigError, get_provider
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -48,10 +50,10 @@ _TRIOLOGUE_SKILL = _load_skill(_TRIOLOGUE_SKILL_PATH)
 
 
 class ChatContext(BaseModel):
-    language_code: Optional[str] = None
-    book_code: Optional[str] = None
-    chapter: Optional[int] = None
-    view: Optional[str] = None
+    language_code: str | None = None
+    book_code: str | None = None
+    chapter: int | None = None
+    view: str | None = None
 
 
 class ChatMessage(BaseModel):
@@ -61,10 +63,10 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage]
-    context: Optional[ChatContext] = None
-    conversation_id: Optional[str] = None
+    context: ChatContext | None = None
+    conversation_id: str | None = None
     thinking_enabled: bool = False
-    chat_mode: Optional[Literal["think", "think_harder", "maximum_thinking", "deep_research"]] = None
+    chat_mode: Literal["think", "think_harder", "maximum_thinking", "deep_research"] | None = None
 
 
 @router.post("/chat/stream")
@@ -90,7 +92,9 @@ async def chat_stream(request: ChatRequest):
             if data_context:
                 system += f"\n\n---\n\nThe user is currently viewing the following data:\n\n{data_context}"
 
-            logger.debug(f"[chat] request: chat_mode={request.chat_mode!r}, thinking_enabled={request.thinking_enabled}")
+            logger.debug(
+                f"[chat] request: chat_mode={request.chat_mode!r}, thinking_enabled={request.thinking_enabled}"
+            )
 
             provider = get_provider()
             tools = get_tools(readonly=False, translation_only=True)
@@ -107,23 +111,26 @@ async def chat_stream(request: ChatRequest):
                 )
                 if last_user_idx is not None:
                     content = messages[last_user_idx]["content"]
-                    skill_suffix = (
-                        f"\n\n---\n\nUse the following skill to guide your response:\n\n{_TRIOLOGUE_SKILL}"
-                    )
+                    skill_suffix = f"\n\n---\n\nUse the following skill to guide your response:\n\n{_TRIOLOGUE_SKILL}"
                     if isinstance(content, str):
                         messages[last_user_idx]["content"] = content + skill_suffix
                     elif isinstance(content, list):
-                        messages[last_user_idx]["content"] = content + [
-                            {"type": "text", "text": skill_suffix}
+                        messages[last_user_idx]["content"] = [
+                            *content,
+                            {"type": "text", "text": skill_suffix},
                         ]
                     logger.info(
                         f"[chat] Injected triologue skill into user turn "
                         f"(last_user_idx={last_user_idx}, {len(_TRIOLOGUE_SKILL)} chars)"
                     )
                 else:
-                    logger.warning("[chat] think_harder: no user message found to inject skill into")
+                    logger.warning(
+                        "[chat] think_harder: no user message found to inject skill into"
+                    )
             elif request.chat_mode == "think_harder" and not _TRIOLOGUE_SKILL:
-                logger.warning("[chat] think_harder mode requested but triologue skill is not loaded — no injection")
+                logger.warning(
+                    "[chat] think_harder mode requested but triologue skill is not loaded — no injection"
+                )
 
             # Persist user message to conversation if conversation_id provided
             if request.conversation_id and request.messages:
@@ -132,7 +139,11 @@ async def chat_stream(request: ChatRequest):
                     await _append_message(db, request.conversation_id, "user", last_msg.content)
 
             async for line in run_tool_loop(
-                provider, messages, system, tools, db,
+                provider,
+                messages,
+                system,
+                tools,
+                db,
                 conversation_id=request.conversation_id,
                 context_window=context_window,
                 thinking_enabled=request.thinking_enabled,
@@ -162,7 +173,7 @@ class ToolResultRequest(BaseModel):
     conversation_id: str
     call_id: str
     decision: str  # "approve" or "reject"
-    modified_input: Optional[dict] = None
+    modified_input: dict | None = None
 
 
 @router.post("/chat/tool-result")
@@ -192,6 +203,7 @@ async def chat_tool_result(request: ToolResultRequest):
 
             # Execute or reject the tool
             from shared.tool_registry import call_tool
+
             tool_name = pending["tool_name"]
             if request.decision == "approve":
                 tool_input = request.modified_input or pending["input"]
@@ -209,7 +221,9 @@ async def chat_tool_result(request: ToolResultRequest):
                     logger.info(f"Tool result ({tool_name}): {tool_content[:500]}")
                 except Exception as e:
                     logger.exception(f"Tool execution error ({tool_name})")
-                    tool_content = json.dumps({"error": f"Tool '{tool_name}' failed ({type(e).__name__})"})
+                    tool_content = json.dumps(
+                        {"error": f"Tool '{tool_name}' failed ({type(e).__name__})"}
+                    )
             else:
                 logger.info(f"Tool rejected by user: {tool_name}")
                 tool_content = json.dumps({"error": "User rejected this action"})
@@ -221,10 +235,7 @@ async def chat_tool_result(request: ToolResultRequest):
                 last_content = messages[-1]["content"]
                 if isinstance(last_content, list):
                     for item in last_content:
-                        if (
-                            isinstance(item, dict)
-                            and item.get("tool_use_id") == request.call_id
-                        ):
+                        if isinstance(item, dict) and item.get("tool_use_id") == request.call_id:
                             item["content"] = tool_content
                             break
 
@@ -244,7 +255,11 @@ async def chat_tool_result(request: ToolResultRequest):
             thinking_enabled = pending.get("thinking_enabled", False)
 
             async for line in run_tool_loop(
-                provider, messages, system, tools, db,
+                provider,
+                messages,
+                system,
+                tools,
+                db,
                 conversation_id=request.conversation_id,
                 context_window=context_window,
                 thinking_enabled=thinking_enabled,

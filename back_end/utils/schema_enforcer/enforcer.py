@@ -6,14 +6,14 @@ creates missing indexes/collections (in enforce mode), and reports drift.
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
+from utils.schema_enforcer.report import EnforcementReport
 from utils.schema_enforcer.schema_definition import (
-    EXPECTED_COLLECTIONS,
     DEPRECATED_COLLECTIONS,
+    EXPECTED_COLLECTIONS,
     REQUIRED_SEED_DATA,
 )
-from utils.schema_enforcer.report import EnforcementReport
 from utils.schema_enforcer.validators import validate_document
 
 logger = logging.getLogger(__name__)
@@ -95,11 +95,10 @@ class SchemaEnforcer:
         for coll_name, schema in EXPECTED_COLLECTIONS.items():
             collection_exists = coll_name in existing_collections
 
-            if not collection_exists:
-                if self.dry_run:
-                    # In dry-run mode, skip index checks for missing collections
-                    continue
-                # In enforce mode, we'll create collection via first index creation
+            if not collection_exists and self.dry_run:
+                # In dry-run mode, skip index checks for missing collections.
+                # (In enforce mode the collection is created by the first index creation.)
+                continue
 
             coll = self.db.get_collection(coll_name)
 
@@ -188,12 +187,9 @@ class SchemaEnforcer:
 
             for doc_template in documents:
                 # Determine unique identifier field based on collection
-                # For languages, use language_code
-                if coll_name == "languages":
-                    identifier_field = "language_code"
-                else:
-                    # Default fallback - could be extended for other collections
-                    identifier_field = "_id"
+                # For languages, use language_code; other collections fall back to _id
+                # (could be extended per collection).
+                identifier_field = "language_code" if coll_name == "languages" else "_id"
 
                 identifier_value = doc_template.get(identifier_field)
                 if not identifier_value:
@@ -212,7 +208,7 @@ class SchemaEnforcer:
                         doc = dict(doc_template)
 
                         # Add timestamps
-                        now = datetime.now(timezone.utc)
+                        now = datetime.now(UTC)
                         doc["created_at"] = now
                         if "translation_stats" in doc:
                             doc["translation_stats"]["last_updated"] = now

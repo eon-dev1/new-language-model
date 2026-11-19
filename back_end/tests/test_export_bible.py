@@ -6,8 +6,8 @@ Tests _build_usfm_content and _BOOK_EXPORT_MAP directly.
 """
 
 import pytest
-from routes.export_bible import _build_usfm_content, _BOOK_EXPORT_MAP
 
+from routes.export_bible import _BOOK_EXPORT_MAP, _build_usfm_content
 
 # ---------------------------------------------------------------------------
 # Module-level verse fixtures — reused across test cases
@@ -36,12 +36,13 @@ MIXED_VERSES = [
 # Test 1 — \toc3 uses USFM 3-letter code, not display name
 # ---------------------------------------------------------------------------
 
+
 class TestToc3IsUsfmCode:
     """\\toc3 must be the USFM code (e.g. MAT), not the English display name."""
 
     def test_toc3_is_usfm_code_not_display_name(self):
         lines = _build_usfm_content("matthew", SAMPLE_VERSES, "MATYU", "Tok Pisin")
-        toc3_lines = [l for l in lines if l.startswith("\\toc3 ")]
+        toc3_lines = [line for line in lines if line.startswith("\\toc3 ")]
         assert len(toc3_lines) == 1
         assert toc3_lines[0] == "\\toc3 MAT"
 
@@ -54,12 +55,16 @@ class TestToc3IsUsfmCode:
 # Test 2 — Filename zero-padding via canonical order in _BOOK_EXPORT_MAP
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("book_code,expected_order", [
-    ("genesis", 1),
-    ("matthew", 40),
-    ("revelation", 66),
-    ("1_enoch", 67),
-])
+
+@pytest.mark.parametrize(
+    ("book_code", "expected_order"),
+    [
+        ("genesis", 1),
+        ("matthew", 40),
+        ("revelation", 66),
+        ("1_enoch", 67),
+    ],
+)
 def test_canonical_orders(book_code, expected_order):
     _, _, order = _BOOK_EXPORT_MAP[book_code]
     assert order == expected_order
@@ -68,6 +73,7 @@ def test_canonical_orders(book_code, expected_order):
 # ---------------------------------------------------------------------------
 # Test 3 — Unknown book_code is not in map (safe to skip)
 # ---------------------------------------------------------------------------
+
 
 class TestUnknownBookCode:
     """Unknown book codes must not exist in _BOOK_EXPORT_MAP."""
@@ -80,6 +86,7 @@ class TestUnknownBookCode:
 # ---------------------------------------------------------------------------
 # Test 4 — book_name=None falls back to English display name from map
 # ---------------------------------------------------------------------------
+
 
 class TestBookNameFallback:
     """When book_name is None, fall back to display name from _BOOK_EXPORT_MAP."""
@@ -97,36 +104,38 @@ class TestBookNameFallback:
 # Test 5 — Verses with null/empty translated_text are skipped
 # ---------------------------------------------------------------------------
 
+
 class TestNullVerseSkipped:
     """Verses with None or empty translated_text must not appear in output."""
 
     def test_no_v_lines_for_empty_verses(self):
         lines = _build_usfm_content("matthew", EMPTY_VERSES, "MATYU", "Tok Pisin")
-        assert not any(l.startswith("\\v ") for l in lines)
+        assert not any(line.startswith("\\v ") for line in lines)
 
     def test_none_not_rendered_as_v_none(self):
         lines = _build_usfm_content("matthew", EMPTY_VERSES, "MATYU", "Tok Pisin")
-        assert not any("None" in l for l in lines)
+        assert not any("None" in line for line in lines)
 
 
 # ---------------------------------------------------------------------------
 # Test 6 — Lazy \c/\p emission: only emit before first non-empty verse in chapter
 # ---------------------------------------------------------------------------
 
+
 class TestLazyChapterEmission:
     """Chapter markers must be emitted lazily — only when a non-empty verse follows."""
 
     def test_chapter_with_text_emits_c_marker(self):
         lines = _build_usfm_content("matthew", MIXED_VERSES, "MATYU", "Tok Pisin")
-        assert "\\c 1" in lines   # chapter 1 has verse 2 with text
+        assert "\\c 1" in lines  # chapter 1 has verse 2 with text
 
     def test_chapter_all_null_does_not_emit_c_marker(self):
         lines = _build_usfm_content("matthew", MIXED_VERSES, "MATYU", "Tok Pisin")
-        assert "\\c 2" not in lines   # chapter 2 has only null text
+        assert "\\c 2" not in lines  # chapter 2 has only null text
 
     def test_later_chapter_with_text_emits_c_marker(self):
         lines = _build_usfm_content("matthew", MIXED_VERSES, "MATYU", "Tok Pisin")
-        assert "\\c 3" in lines   # chapter 3 has text
+        assert "\\c 3" in lines  # chapter 3 has text
 
     def test_p_marker_follows_c_marker(self):
         lines = _build_usfm_content("matthew", MIXED_VERSES, "MATYU", "Tok Pisin")
@@ -138,20 +147,21 @@ class TestLazyChapterEmission:
 # Test 7 — All-empty book produces only headers (no \v or \c lines)
 # ---------------------------------------------------------------------------
 
+
 class TestAllEmptyBookHeadersOnly:
     """A book with all null/empty verses must produce only header lines."""
 
     def test_id_line_present(self):
         lines = _build_usfm_content("matthew", EMPTY_VERSES, "MATYU", "Tok Pisin")
-        assert any(l.startswith("\\id ") for l in lines)
+        assert any(line.startswith("\\id ") for line in lines)
 
     def test_no_v_lines(self):
         lines = _build_usfm_content("matthew", EMPTY_VERSES, "MATYU", "Tok Pisin")
-        assert not any(l.startswith("\\v ") for l in lines)
+        assert not any(line.startswith("\\v ") for line in lines)
 
     def test_no_c_lines(self):
         lines = _build_usfm_content("matthew", EMPTY_VERSES, "MATYU", "Tok Pisin")
-        assert not any(l.startswith("\\c ") for l in lines)
+        assert not any(line.startswith("\\c ") for line in lines)
 
     def test_no_p_lines(self):
         lines = _build_usfm_content("matthew", EMPTY_VERSES, "MATYU", "Tok Pisin")

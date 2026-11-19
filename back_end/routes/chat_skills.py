@@ -10,6 +10,7 @@ Skill folders without a skill.json are silently skipped (e.g. translation-triolo
 import json
 import logging
 import pathlib
+
 from fastapi import APIRouter
 from pydantic import BaseModel
 
@@ -53,12 +54,14 @@ def list_skills() -> list[SkillItem]:
             if not prompt or not label:
                 continue
 
-            skills.append(SkillItem(
-                key=folder.name,
-                label=label,
-                views=views,
-                prompt=prompt,
-            ))
+            skills.append(
+                SkillItem(
+                    key=folder.name,
+                    label=label,
+                    views=views,
+                    prompt=prompt,
+                )
+            )
         except Exception as e:
             logger.warning(f"[chat_skills] Skipping {folder.name}: {e}")
             continue

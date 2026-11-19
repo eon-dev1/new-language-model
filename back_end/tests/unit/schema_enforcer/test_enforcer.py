@@ -5,8 +5,9 @@ TDD Step 4: These tests are written BEFORE the implementation.
 Run with: pytest tests/unit/schema_enforcer/test_enforcer.py -v
 """
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 
 from tests.unit.schema_enforcer.conftest import AsyncIterator
 
@@ -68,12 +69,8 @@ class TestCheckIndexes:
                         ("translation_type", 1),
                     ]
                 },
-                "language_type_filter": {
-                    "key": [("language_code", 1), ("translation_type", 1)]
-                },
-                "book_type_filter": {
-                    "key": [("book_code", 1), ("translation_type", 1)]
-                },
+                "language_type_filter": {"key": [("language_code", 1), ("translation_type", 1)]},
+                "book_type_filter": {"key": [("book_code", 1), ("translation_type", 1)]},
             }
         )
         mock_db._collection_cache["bible_texts"].aggregate = MagicMock(
@@ -84,9 +81,7 @@ class TestCheckIndexes:
         report = await enforcer.enforce()
 
         # No bible_texts indexes should be missing
-        bible_texts_missing = [
-            idx for idx in report.missing_indexes if "bible_texts" in idx
-        ]
+        bible_texts_missing = [idx for idx in report.missing_indexes if "bible_texts" in idx]
         assert bible_texts_missing == []
 
     @pytest.mark.asyncio
@@ -164,6 +159,7 @@ class TestDeprecatedCollections:
     async def test_deprecated_collection_warning(self, mock_db):
         """Warns when deprecated collection exists"""
         from unittest.mock import patch
+
         from utils.schema_enforcer.enforcer import SchemaEnforcer
 
         # Patch DEPRECATED_COLLECTIONS to include a test collection
@@ -186,11 +182,11 @@ class TestDeprecatedCollections:
 
             # Set up old_legacy_collection mock
             mock_db._collection_cache["old_legacy_collection"] = AsyncMock()
-            mock_db._collection_cache["old_legacy_collection"].count_documents = (
-                AsyncMock(return_value=0)
+            mock_db._collection_cache["old_legacy_collection"].count_documents = AsyncMock(
+                return_value=0
             )
-            mock_db._collection_cache["old_legacy_collection"].index_information = (
-                AsyncMock(return_value={"_id_": {"key": [("_id", 1)]}})
+            mock_db._collection_cache["old_legacy_collection"].index_information = AsyncMock(
+                return_value={"_id_": {"key": [("_id", 1)]}}
             )
             mock_db._collection_cache["old_legacy_collection"].aggregate = MagicMock(
                 return_value=AsyncIterator([])
@@ -226,9 +222,7 @@ class TestUnexpectedCollections:
         enforcer = SchemaEnforcer(mock_db, dry_run=True)
         report = await enforcer.enforce()
 
-        assert any(
-            "random_test_data" in w or "unexpected" in w.lower() for w in report.warnings
-        )
+        assert any("random_test_data" in w or "unexpected" in w.lower() for w in report.warnings)
 
 
 class TestSampleValidation:
@@ -280,9 +274,7 @@ class TestSampleValidation:
         mock_db._collection_cache["dictionaries"].aggregate = MagicMock(
             return_value=AsyncIterator([])
         )
-        mock_db._collection_cache["dictionaries"].count_documents = AsyncMock(
-            return_value=0
-        )
+        mock_db._collection_cache["dictionaries"].count_documents = AsyncMock(return_value=0)
 
         enforcer = SchemaEnforcer(mock_db, dry_run=True)
         report = await enforcer.enforce()  # Should not raise
@@ -320,7 +312,6 @@ class TestSampleValidationHonestSkip:
             report = await enforcer.enforce()
 
         assert any(
-            "sample validation skipped for bible_texts" in rec.message
-            for rec in caplog.records
+            "sample validation skipped for bible_texts" in rec.message for rec in caplog.records
         )
         assert any("dictionaries" in w for w in report.warnings)

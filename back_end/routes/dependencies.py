@@ -6,8 +6,12 @@ Provides request-scoped MongoDB connections and error handling utilities.
 """
 
 import logging
-from typing import AsyncGenerator
+import os
+from collections.abc import AsyncGenerator
+from pathlib import Path
+
 from fastapi import HTTPException
+
 from db_connector.connection import MongoDBConnector
 from db_connector.settings import MongoDBSettings
 
@@ -37,7 +41,26 @@ def api_error(operation: str, e: Exception, status: int = 500) -> HTTPException:
     return HTTPException(status_code=status, detail=f"{operation} failed")
 
 
-async def get_db() -> AsyncGenerator[MongoDBConnector, None]:
+def resolve_writable_dir(output_dir: str) -> str:
+    """
+    Return the real (symlink-resolved) path of a user-supplied output directory.
+
+    Raises HTTPException 400 if it is not an existing, writable directory.
+    These are blocking filesystem calls: from async handlers, run this with
+    `await asyncio.to_thread(resolve_writable_dir, ...)`.
+    """
+    real_path = Path(output_dir).resolve()
+    if not real_path.is_dir():
+        raise HTTPException(
+            status_code=400, detail="output_dir does not exist or is not a directory"
+        )
+    # No pathlib equivalent: os.access asks the OS whether this process can write here.
+    if not os.access(real_path, os.W_OK):
+        raise HTTPException(status_code=400, detail="output_dir is not writable")
+    return str(real_path)
+
+
+async def get_db() -> AsyncGenerator[MongoDBConnector]:
     """
     FastAPI dependency for MongoDB connection lifecycle.
 

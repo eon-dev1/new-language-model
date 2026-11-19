@@ -9,7 +9,7 @@ Provides:
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from utils.schema_enforcer.schema_definition import SCHEMA_VERSION
@@ -46,7 +46,7 @@ class EnforcementReport:
     warnings: list[str] = field(default_factory=list)
 
     # Metadata
-    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
     schema_version: str = field(default=SCHEMA_VERSION)
 
     def add_missing(self, item_type: str, name: str) -> None:
@@ -122,30 +122,23 @@ class EnforcementReport:
         # Missing items
         if self.missing_collections or self.missing_indexes or self.missing_seed_data:
             lines.append("MISSING:")
-            for coll in self.missing_collections:
-                lines.append(f"  ✗ Collection: {coll}")
-            for idx in self.missing_indexes:
-                lines.append(f"  ✗ Index: {idx}")
-            for seed in self.missing_seed_data:
-                lines.append(f"  ✗ Seed data: {seed}")
+            lines.extend(f"  ✗ Collection: {coll}" for coll in self.missing_collections)
+            lines.extend(f"  ✗ Index: {idx}" for idx in self.missing_indexes)
+            lines.extend(f"  ✗ Seed data: {seed}" for seed in self.missing_seed_data)
             lines.append("")
 
         # Created items
         if self.created_collections or self.created_indexes or self.created_seed_data:
             lines.append("CREATED:")
-            for coll in self.created_collections:
-                lines.append(f"  ✓ Collection: {coll}")
-            for idx in self.created_indexes:
-                lines.append(f"  ✓ Index: {idx}")
-            for seed in self.created_seed_data:
-                lines.append(f"  ✓ Seed data: {seed}")
+            lines.extend(f"  ✓ Collection: {coll}" for coll in self.created_collections)
+            lines.extend(f"  ✓ Index: {idx}" for idx in self.created_indexes)
+            lines.extend(f"  ✓ Seed data: {seed}" for seed in self.created_seed_data)
             lines.append("")
 
         # Warnings
         if self.warnings:
             lines.append("WARNINGS:")
-            for warning in self.warnings:
-                lines.append(f"  ⚠ {warning}")
+            lines.extend(f"  ⚠ {warning}" for warning in self.warnings)
             lines.append("")
 
         # Summary counts

@@ -5,8 +5,9 @@ Provides mock MongoDB connector with configurable responses
 for testing the SchemaEnforcer without a real database.
 """
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 
 
 class AsyncIterator:
@@ -21,8 +22,8 @@ class AsyncIterator:
     async def __anext__(self):
         try:
             return next(self.items)
-        except StopIteration:
-            raise StopAsyncIteration
+        except StopIteration as e:
+            raise StopAsyncIteration from e
 
 
 @pytest.fixture
@@ -59,9 +60,7 @@ def mock_db():
 
     def make_collection_mock(name):
         coll = MagicMock()
-        coll.index_information = AsyncMock(
-            return_value={"_id_": {"key": [("_id", 1)]}}
-        )
+        coll.index_information = AsyncMock(return_value={"_id_": {"key": [("_id", 1)]}})
         coll.count_documents = AsyncMock(return_value=0)
         coll.aggregate = MagicMock(return_value=AsyncIterator([]))
         coll.create_index = AsyncMock(return_value="new_index")

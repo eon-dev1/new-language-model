@@ -1,18 +1,17 @@
 # tests/test_usfm_importer.py
 """Tests for USFM MongoDB import functionality."""
 
-import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
-from pathlib import Path
-from datetime import datetime
 import tempfile
-import os
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from utils.usfm_parser.usfm_importer import (
-    ImportResult,
     _verse_to_document,
-    import_usfm_to_mongodb,
     import_usfm_directory_to_mongodb,
+    import_usfm_to_mongodb,
 )
 from utils.usfm_parser.usfm_parser import ParsedVerse
 
@@ -38,7 +37,7 @@ class TestVerseToDocument:
             chapter=1,
             verse=1,
             raw_text=r'\w In the beginning|strong="H7225"\w*',
-            clean_text="In the beginning"
+            clean_text="In the beginning",
         )
 
     def test_english_verse_document(self, sample_verse):
@@ -73,11 +72,13 @@ class TestImportUSFMToMongoDB:
     @pytest.fixture
     def temp_usfm_file(self):
         """Create a temporary USFM file."""
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.usfm', delete=False, encoding='utf-8') as f:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".usfm", delete=False, encoding="utf-8"
+        ) as f:
             f.write(SAMPLE_USFM)
             temp_path = f.name
         yield Path(temp_path)
-        os.unlink(temp_path)
+        Path(temp_path).unlink()
 
     @pytest.fixture
     def mock_connector(self):
@@ -104,9 +105,7 @@ class TestImportUSFMToMongoDB:
     async def test_import_single_file(self, temp_usfm_file, mock_connector):
         """Should import a single USFM file."""
         result = await import_usfm_to_mongodb(
-            temp_usfm_file,
-            language_code="english",
-            connector=mock_connector
+            temp_usfm_file, language_code="english", connector=mock_connector
         )
 
         assert result.books_processed == 1
@@ -116,10 +115,7 @@ class TestImportUSFMToMongoDB:
     @pytest.mark.asyncio
     async def test_import_file_not_found(self, mock_connector):
         """Should handle missing file gracefully."""
-        result = await import_usfm_to_mongodb(
-            "/nonexistent/file.usfm",
-            connector=mock_connector
-        )
+        result = await import_usfm_to_mongodb("/nonexistent/file.usfm", connector=mock_connector)
 
         assert result.books_processed == 0
         assert len(result.errors) > 0
@@ -128,7 +124,7 @@ class TestImportUSFMToMongoDB:
     @pytest.mark.asyncio
     async def test_import_creates_connection_if_none(self, temp_usfm_file):
         """Should create connector if none provided."""
-        with patch('db_connector.connection.MongoDBConnector') as MockConnector:
+        with patch("db_connector.connection.MongoDBConnector") as MockConnector:
             mock_connector = MagicMock()
             mock_connector.connect = AsyncMock()
             mock_connector.disconnect = AsyncMock()
@@ -145,7 +141,7 @@ class TestImportUSFMToMongoDB:
 
             MockConnector.return_value = mock_connector
 
-            result = await import_usfm_to_mongodb(temp_usfm_file)
+            await import_usfm_to_mongodb(temp_usfm_file)
 
             # Should have created and closed connection
             mock_connector.connect.assert_called_once()
@@ -161,13 +157,13 @@ class TestImportUSFMDirectoryToMongoDB:
         with tempfile.TemporaryDirectory() as temp_dir:
             # Create Genesis file
             gen_path = Path(temp_dir) / "01-GEN.usfm"
-            with open(gen_path, 'w', encoding='utf-8') as f:
+            with gen_path.open("w", encoding="utf-8") as f:
                 f.write(SAMPLE_USFM)
 
             # Create another file
             mat_content = SAMPLE_USFM.replace("GEN", "MAT").replace("Genesis", "Matthew")
             mat_path = Path(temp_dir) / "40-MAT.usfm"
-            with open(mat_path, 'w', encoding='utf-8') as f:
+            with mat_path.open("w", encoding="utf-8") as f:
                 f.write(mat_content)
 
             yield Path(temp_dir)
@@ -175,7 +171,7 @@ class TestImportUSFMDirectoryToMongoDB:
     @pytest.mark.asyncio
     async def test_import_directory(self, temp_usfm_directory):
         """Should import all files in directory."""
-        with patch('db_connector.connection.MongoDBConnector') as MockConnector:
+        with patch("db_connector.connection.MongoDBConnector") as MockConnector:
             mock_connector = MagicMock()
             mock_connector.connect = AsyncMock()
             mock_connector.disconnect = AsyncMock()
@@ -222,16 +218,18 @@ class TestBulkWriteOperations:
     @pytest.fixture
     def temp_usfm_file(self):
         """Create a temporary USFM file."""
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.usfm', delete=False, encoding='utf-8') as f:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".usfm", delete=False, encoding="utf-8"
+        ) as f:
             f.write(SAMPLE_USFM)
             temp_path = f.name
         yield Path(temp_path)
-        os.unlink(temp_path)
+        Path(temp_path).unlink()
 
     @pytest.mark.asyncio
     async def test_upsert_operations(self, temp_usfm_file):
         """Should create upsert operations for each verse."""
-        with patch('db_connector.connection.MongoDBConnector') as MockConnector:
+        with patch("db_connector.connection.MongoDBConnector") as MockConnector:
             mock_connector = MagicMock()
             mock_connector.connect = AsyncMock()
             mock_connector.disconnect = AsyncMock()
@@ -259,7 +257,6 @@ class TestBulkWriteOperations:
 
             # Should have 2 operations (2 verses in sample)
             assert len(operations) == 2
-
 
 
 def _make_mock_connector():
@@ -293,7 +290,7 @@ class TestHumanVerifiedFlagVerseToDocument:
             chapter=1,
             verse=1,
             raw_text="raw",
-            clean_text="In the beginning"
+            clean_text="In the beginning",
         )
 
     def test_default_is_unverified(self, sample_verse):
@@ -324,51 +321,49 @@ class TestHumanVerifiedFlagImportUSFM:
 
     @pytest.fixture
     def temp_usfm_file(self):
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.usfm', delete=False, encoding='utf-8') as f:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".usfm", delete=False, encoding="utf-8"
+        ) as f:
             f.write(SAMPLE_USFM)
             temp_path = f.name
         yield Path(temp_path)
-        os.unlink(temp_path)
+        Path(temp_path).unlink()
 
     @pytest.fixture
     def temp_usfm_directory(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             gen_path = Path(temp_dir) / "01-GEN.usfm"
-            with open(gen_path, 'w', encoding='utf-8') as f:
+            with gen_path.open("w", encoding="utf-8") as f:
                 f.write(SAMPLE_USFM)
             yield Path(temp_dir)
 
     @pytest.mark.asyncio
     async def test_import_with_human_verified_true(self, temp_usfm_file):
         """human_verified=True should be set in $set doc for every verse."""
-        connector, mock_collection = _make_mock_connector()
+        connector, _mock_collection = _make_mock_connector()
 
-        with patch('utils.usfm_parser.usfm_importer._verse_to_document',
-                   wraps=_verse_to_document) as spy:
+        with patch(
+            "utils.usfm_parser.usfm_importer._verse_to_document", wraps=_verse_to_document
+        ) as spy:
             await import_usfm_to_mongodb(
-                temp_usfm_file,
-                language_code="kope",
-                human_verified=True,
-                connector=connector
+                temp_usfm_file, language_code="kope", human_verified=True, connector=connector
             )
             for call in spy.call_args_list:
-                assert call.kwargs.get('human_verified') is True
+                assert call.kwargs.get("human_verified") is True
 
     @pytest.mark.asyncio
     async def test_import_with_human_verified_false(self, temp_usfm_file):
         """human_verified=False (default) should be set in $set doc for every verse."""
-        connector, mock_collection = _make_mock_connector()
+        connector, _mock_collection = _make_mock_connector()
 
-        with patch('utils.usfm_parser.usfm_importer._verse_to_document',
-                   wraps=_verse_to_document) as spy:
+        with patch(
+            "utils.usfm_parser.usfm_importer._verse_to_document", wraps=_verse_to_document
+        ) as spy:
             await import_usfm_to_mongodb(
-                temp_usfm_file,
-                language_code="kope",
-                human_verified=False,
-                connector=connector
+                temp_usfm_file, language_code="kope", human_verified=False, connector=connector
             )
             for call in spy.call_args_list:
-                assert call.kwargs.get('human_verified') is False
+                assert call.kwargs.get("human_verified") is False
 
     @pytest.mark.asyncio
     async def test_reimport_overwrites_human_verified(self, temp_usfm_file):
@@ -376,25 +371,25 @@ class TestHumanVerifiedFlagImportUSFM:
         connector, mock_collection = _make_mock_connector()
 
         # First import: verified
-        with patch('utils.usfm_parser.usfm_importer._verse_to_document',
-                   wraps=_verse_to_document) as spy:
+        with patch(
+            "utils.usfm_parser.usfm_importer._verse_to_document", wraps=_verse_to_document
+        ) as spy:
             await import_usfm_to_mongodb(
-                temp_usfm_file, language_code="kope",
-                human_verified=True, connector=connector
+                temp_usfm_file, language_code="kope", human_verified=True, connector=connector
             )
             for call in spy.call_args_list:
-                assert call.kwargs.get('human_verified') is True
+                assert call.kwargs.get("human_verified") is True
 
         # Second import: unverified — should overwrite
         mock_collection.bulk_write.reset_mock()
-        with patch('utils.usfm_parser.usfm_importer._verse_to_document',
-                   wraps=_verse_to_document) as spy:
+        with patch(
+            "utils.usfm_parser.usfm_importer._verse_to_document", wraps=_verse_to_document
+        ) as spy:
             await import_usfm_to_mongodb(
-                temp_usfm_file, language_code="kope",
-                human_verified=False, connector=connector
+                temp_usfm_file, language_code="kope", human_verified=False, connector=connector
             )
             for call in spy.call_args_list:
-                assert call.kwargs.get('human_verified') is False
+                assert call.kwargs.get("human_verified") is False
 
     @pytest.mark.asyncio
     async def test_reimport_preserves_other_fields(self, temp_usfm_file):
@@ -410,10 +405,9 @@ class TestHumanVerifiedFlagImportUSFM:
             captured_docs.append(doc)
             return doc
 
-        with patch('utils.usfm_parser.usfm_importer._verse_to_document', side_effect=capturing_v2d):
+        with patch("utils.usfm_parser.usfm_importer._verse_to_document", side_effect=capturing_v2d):
             await import_usfm_to_mongodb(
-                temp_usfm_file, language_code="kope",
-                human_verified=True, connector=connector
+                temp_usfm_file, language_code="kope", human_verified=True, connector=connector
             )
 
         for doc in captured_docs:
@@ -424,18 +418,16 @@ class TestHumanVerifiedFlagImportUSFM:
     @pytest.mark.asyncio
     async def test_directory_import_passes_human_verified(self, temp_usfm_directory):
         """import_usfm_directory_to_mongodb should pass human_verified to each file import."""
-        with patch('db_connector.connection.MongoDBConnector') as MockConnector:
-            connector, mock_collection = _make_mock_connector()
+        with patch("db_connector.connection.MongoDBConnector") as MockConnector:
+            connector, _mock_collection = _make_mock_connector()
             MockConnector.return_value = connector
 
-            with patch('utils.usfm_parser.usfm_importer._verse_to_document',
-                       wraps=_verse_to_document) as spy:
+            with patch(
+                "utils.usfm_parser.usfm_importer._verse_to_document", wraps=_verse_to_document
+            ) as spy:
                 await import_usfm_directory_to_mongodb(
-                    temp_usfm_directory,
-                    language_code="kope",
-                    human_verified=True
+                    temp_usfm_directory, language_code="kope", human_verified=True
                 )
                 assert spy.call_count > 0
                 for call in spy.call_args_list:
-                    assert call.kwargs.get('human_verified') is True
-
+                    assert call.kwargs.get("human_verified") is True

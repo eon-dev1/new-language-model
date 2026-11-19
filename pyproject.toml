@@ -16,9 +16,46 @@ dependencies = [
     "pytest-asyncio==1.3.0",
     "httpx==0.28.1",
     "pip-licenses==5.5.5",
+    "ruff==0.17.4",
 ]
 
 [tool.uv]
 package = false
 exclude-newer = "7 days"
 required-version = "==0.13.6"
+
+[tool.ruff]
+src = ["back_end"]                # matches pytest.ini pythonpath; without it, back_end packages sort as third-party
+line-length = 100
+extend-exclude = ["*.md", "__plans__"]
+
+[tool.ruff.format]
+line-ending = "lf"
+
+[tool.ruff.lint]
+select = [
+  "E4", "E7", "E9", "F", "W", "I", "B", "UP", "SIM", "C4", "PTH",
+  "S", "ASYNC", "RET", "RUF", "PERF", "DTZ", "PLW", "PLE",
+  "LOG", "PIE", "RSE", "PT", "FURB", "T20", "PGH", "A",
+]
+ignore = [
+  "S101",                         # asserts
+  "RUF001", "RUF002", "RUF003",   # Greek/IPA text is legitimate
+  "SIM117",                       # nested `with` is often clearer
+  "S603",                         # list-arg subprocess, fixed binaries
+]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Body"]
+
+[tool.ruff.lint.per-file-ignores]
+"back_end/tests/**" = ["S", "DTZ001", "PT011", "ASYNC109"]  # naive datetimes match BSON; test fakes take `timeout`
+"back_end/tests/conftest.py" = ["E402"]                      # imports follow environment setup
+"back_end/main.py" = ["E402"]
+"back_end/mcp_server/server.py" = ["E402", "T20"]
+"back_end/db_connector/setup_auth.py" = ["T20"]              # CLI output
+"back_end/utils/usfm_parser/**" = ["T20"]
+"back_end/utils/schema_enforcer/cli.py" = ["T20"]
+"back_end/utils/bible_generator/**" = ["T20"]
+"back_end/utils/*/builder.py" = ["T20"]
+"ci/**" = ["T20"]

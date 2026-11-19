@@ -8,22 +8,23 @@ Covers:
 - Self-verify negative path: if a doc is mutated mid-run, exit(1).
 """
 
+import uuid
+from collections.abc import AsyncGenerator
+from datetime import datetime
+
 import pytest
 import pytest_asyncio
-from datetime import datetime
-from typing import AsyncGenerator
-import uuid
 
 from constants import Collection
 from migrations.add_note_titles import (
     _derive_title,
     _note_needs_backfill,
-    run,
     _verify_all_notes_have_title,
+    run,
 )
 
-
 # === Unit tests for the pure helper ===
+
 
 class TestDeriveTitle:
     def test_empty_string(self):
@@ -74,6 +75,7 @@ class TestDeriveTitle:
 
 # === note_needs_backfill ===
 
+
 class TestNoteNeedsBackfill:
     def test_missing_title(self):
         assert _note_needs_backfill({"text": "x"}) is True
@@ -96,8 +98,9 @@ class TestNoteNeedsBackfill:
 
 # === Integration tests against MongoDB ===
 
+
 @pytest_asyncio.fixture
-async def clean_migration_language(connected_db) -> AsyncGenerator[str, None]:
+async def clean_migration_language(connected_db) -> AsyncGenerator[str]:
     """Provide a unique language_code and clean its language_notes doc afterward.
 
     Also sweeps stale test_mig_* docs from prior runs so global-scan assertions
@@ -105,9 +108,7 @@ async def clean_migration_language(connected_db) -> AsyncGenerator[str, None]:
     """
     db = connected_db.get_database()
     # Sweep leftovers from earlier interrupted runs of these tests.
-    await db[Collection.LANGUAGE_NOTES].delete_many(
-        {"language_code": {"$regex": "^test_mig_"}}
-    )
+    await db[Collection.LANGUAGE_NOTES].delete_many({"language_code": {"$regex": "^test_mig_"}})
     lang = f"test_mig_{uuid.uuid4().hex[:8]}"
     yield lang
     await db[Collection.LANGUAGE_NOTES].delete_many({"language_code": lang})
@@ -117,11 +118,13 @@ async def _seed_doc(
     connected_db, language_code: str, notes: list[dict], updated_at: datetime
 ) -> None:
     db = connected_db.get_database()
-    await db[Collection.LANGUAGE_NOTES].insert_one({
-        "language_code": language_code,
-        "notes": notes,
-        "updated_at": updated_at,
-    })
+    await db[Collection.LANGUAGE_NOTES].insert_one(
+        {
+            "language_code": language_code,
+            "notes": notes,
+            "updated_at": updated_at,
+        }
+    )
 
 
 async def _get_doc(connected_db, language_code: str) -> dict:
@@ -141,28 +144,31 @@ class TestRunIntegration:
     """
 
     @pytest.mark.asyncio
-    async def test_backfills_missing_title_only(
-        self, connected_db, clean_migration_language: str
-    ):
+    async def test_backfills_missing_title_only(self, connected_db, clean_migration_language: str):
         """Only notes without a non-empty title are touched; rest untouched."""
         lang = clean_migration_language
         doc_updated = datetime(2024, 6, 1)
-        await _seed_doc(connected_db, lang, [
-            {
-                "id": "legacy-1",
-                # no title → should be backfilled
-                "text": "kupiga uses -li- past tense",
-                "created_at": datetime(2024, 1, 1),
-                "updated_at": datetime(2024, 1, 1),
-            },
-            {
-                "id": "preset-2",
-                "title": "Existing title",
-                "text": "body",
-                "created_at": datetime(2024, 1, 2),
-                "updated_at": datetime(2024, 1, 2),
-            },
-        ], updated_at=doc_updated)
+        await _seed_doc(
+            connected_db,
+            lang,
+            [
+                {
+                    "id": "legacy-1",
+                    # no title → should be backfilled
+                    "text": "kupiga uses -li- past tense",
+                    "created_at": datetime(2024, 1, 1),
+                    "updated_at": datetime(2024, 1, 1),
+                },
+                {
+                    "id": "preset-2",
+                    "title": "Existing title",
+                    "text": "body",
+                    "created_at": datetime(2024, 1, 2),
+                    "updated_at": datetime(2024, 1, 2),
+                },
+            ],
+            updated_at=doc_updated,
+        )
 
         await run(apply=True)
 
@@ -178,14 +184,19 @@ class TestRunIntegration:
         """Migration must NOT change the document's updated_at (P9)."""
         lang = clean_migration_language
         original_updated = datetime(2024, 6, 1, 12, 0, 0)
-        await _seed_doc(connected_db, lang, [
-            {
-                "id": "legacy-1",
-                "text": "Some legacy body",
-                "created_at": datetime(2024, 1, 1),
-                "updated_at": datetime(2024, 1, 1),
-            },
-        ], updated_at=original_updated)
+        await _seed_doc(
+            connected_db,
+            lang,
+            [
+                {
+                    "id": "legacy-1",
+                    "text": "Some legacy body",
+                    "created_at": datetime(2024, 1, 1),
+                    "updated_at": datetime(2024, 1, 1),
+                },
+            ],
+            updated_at=original_updated,
+        )
 
         await run(apply=True)
 
@@ -199,14 +210,19 @@ class TestRunIntegration:
         """Migration must NOT change a note's updated_at (P9)."""
         lang = clean_migration_language
         note_updated = datetime(2024, 1, 1, 8, 30, 0)
-        await _seed_doc(connected_db, lang, [
-            {
-                "id": "legacy-1",
-                "text": "Body",
-                "created_at": datetime(2024, 1, 1),
-                "updated_at": note_updated,
-            },
-        ], updated_at=datetime(2024, 6, 1))
+        await _seed_doc(
+            connected_db,
+            lang,
+            [
+                {
+                    "id": "legacy-1",
+                    "text": "Body",
+                    "created_at": datetime(2024, 1, 1),
+                    "updated_at": note_updated,
+                },
+            ],
+            updated_at=datetime(2024, 6, 1),
+        )
 
         await run(apply=True)
 
@@ -219,33 +235,41 @@ class TestRunIntegration:
     ):
         """A legacy note whose text is whitespace-only becomes 'Untitled'."""
         lang = clean_migration_language
-        await _seed_doc(connected_db, lang, [
-            {
-                "id": "n",
-                "text": "   \n  ",
-                "created_at": datetime(2024, 1, 1),
-                "updated_at": datetime(2024, 1, 1),
-            },
-        ], updated_at=datetime(2024, 1, 1))
+        await _seed_doc(
+            connected_db,
+            lang,
+            [
+                {
+                    "id": "n",
+                    "text": "   \n  ",
+                    "created_at": datetime(2024, 1, 1),
+                    "updated_at": datetime(2024, 1, 1),
+                },
+            ],
+            updated_at=datetime(2024, 1, 1),
+        )
 
         await run(apply=True)
         doc = await _get_doc(connected_db, lang)
         assert doc["notes"][0]["title"] == "Untitled"
 
     @pytest.mark.asyncio
-    async def test_idempotent_second_run_is_noop(
-        self, connected_db, clean_migration_language: str
-    ):
+    async def test_idempotent_second_run_is_noop(self, connected_db, clean_migration_language: str):
         """After --apply, our seeded doc is stable: a second --apply does not change it."""
         lang = clean_migration_language
-        await _seed_doc(connected_db, lang, [
-            {
-                "id": "n",
-                "text": "Original body",
-                "created_at": datetime(2024, 1, 1),
-                "updated_at": datetime(2024, 1, 1),
-            },
-        ], updated_at=datetime(2024, 1, 1))
+        await _seed_doc(
+            connected_db,
+            lang,
+            [
+                {
+                    "id": "n",
+                    "text": "Original body",
+                    "created_at": datetime(2024, 1, 1),
+                    "updated_at": datetime(2024, 1, 1),
+                },
+            ],
+            updated_at=datetime(2024, 1, 1),
+        )
 
         await run(apply=True)
         doc_after_first = await _get_doc(connected_db, lang)
@@ -256,19 +280,22 @@ class TestRunIntegration:
         assert doc_after_second["notes"][0]["title"] == title_after_first
 
     @pytest.mark.asyncio
-    async def test_dry_run_does_not_write(
-        self, connected_db, clean_migration_language: str
-    ):
+    async def test_dry_run_does_not_write(self, connected_db, clean_migration_language: str):
         """Without --apply, no write occurs and the stored note still lacks title."""
         lang = clean_migration_language
-        await _seed_doc(connected_db, lang, [
-            {
-                "id": "n",
-                "text": "Body",
-                "created_at": datetime(2024, 1, 1),
-                "updated_at": datetime(2024, 1, 1),
-            },
-        ], updated_at=datetime(2024, 1, 1))
+        await _seed_doc(
+            connected_db,
+            lang,
+            [
+                {
+                    "id": "n",
+                    "text": "Body",
+                    "created_at": datetime(2024, 1, 1),
+                    "updated_at": datetime(2024, 1, 1),
+                },
+            ],
+            updated_at=datetime(2024, 1, 1),
+        )
 
         await run(apply=False)
 
@@ -280,19 +307,22 @@ class TestVerifyHelper:
     """_verify_all_notes_have_title walks every doc and surfaces title-less notes."""
 
     @pytest.mark.asyncio
-    async def test_returns_empty_on_clean_db(
-        self, connected_db, clean_migration_language: str
-    ):
+    async def test_returns_empty_on_clean_db(self, connected_db, clean_migration_language: str):
         lang = clean_migration_language
-        await _seed_doc(connected_db, lang, [
-            {
-                "id": "n",
-                "title": "ok",
-                "text": "body",
-                "created_at": datetime(2024, 1, 1),
-                "updated_at": datetime(2024, 1, 1),
-            },
-        ], updated_at=datetime(2024, 1, 1))
+        await _seed_doc(
+            connected_db,
+            lang,
+            [
+                {
+                    "id": "n",
+                    "title": "ok",
+                    "text": "body",
+                    "created_at": datetime(2024, 1, 1),
+                    "updated_at": datetime(2024, 1, 1),
+                },
+            ],
+            updated_at=datetime(2024, 1, 1),
+        )
 
         collection = connected_db.get_database()[Collection.LANGUAGE_NOTES]
         # Pre-clean any other leftover docs that might still violate (defensive
@@ -301,19 +331,22 @@ class TestVerifyHelper:
         assert not any(language == lang for language, _ in bad)
 
     @pytest.mark.asyncio
-    async def test_flags_missing_title(
-        self, connected_db, clean_migration_language: str
-    ):
+    async def test_flags_missing_title(self, connected_db, clean_migration_language: str):
         lang = clean_migration_language
-        await _seed_doc(connected_db, lang, [
-            {
-                "id": "broken",
-                # no title field
-                "text": "body",
-                "created_at": datetime(2024, 1, 1),
-                "updated_at": datetime(2024, 1, 1),
-            },
-        ], updated_at=datetime(2024, 1, 1))
+        await _seed_doc(
+            connected_db,
+            lang,
+            [
+                {
+                    "id": "broken",
+                    # no title field
+                    "text": "body",
+                    "created_at": datetime(2024, 1, 1),
+                    "updated_at": datetime(2024, 1, 1),
+                },
+            ],
+            updated_at=datetime(2024, 1, 1),
+        )
 
         collection = connected_db.get_database()[Collection.LANGUAGE_NOTES]
         bad = await _verify_all_notes_have_title(collection)
@@ -334,14 +367,19 @@ class TestSelfVerifyFails:
         result, which is what `run()` actually gates on for the failure branch.
         """
         lang = clean_migration_language
-        await _seed_doc(connected_db, lang, [
-            {
-                "id": "legacy",
-                "text": "Body",
-                "created_at": datetime(2024, 1, 1),
-                "updated_at": datetime(2024, 1, 1),
-            },
-        ], updated_at=datetime(2024, 1, 1))
+        await _seed_doc(
+            connected_db,
+            lang,
+            [
+                {
+                    "id": "legacy",
+                    "text": "Body",
+                    "created_at": datetime(2024, 1, 1),
+                    "updated_at": datetime(2024, 1, 1),
+                },
+            ],
+            updated_at=datetime(2024, 1, 1),
+        )
 
         from migrations import add_note_titles as mig
 

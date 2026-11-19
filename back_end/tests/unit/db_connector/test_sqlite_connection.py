@@ -23,14 +23,14 @@ from unittest import mock
 import pytest
 
 from db_connector.sqlite_connection import (
-    run_db,
-    _run,
     _default_db_path,
+    _run,
+    run_db,
 )
 
 
 @pytest.fixture(autouse=True)
-def _fake_home(tmp_path, monkeypatch):
+def fake_home(tmp_path, monkeypatch):
     """Redirect Path.home() so the helper never touches the real ~/.nlm/data/."""
     monkeypatch.setattr("pathlib.Path.home", classmethod(lambda cls: tmp_path))
     return tmp_path
@@ -51,8 +51,8 @@ def _write_locked(db_path) -> bool:
 
 
 class TestDefaultPath:
-    def test_default_db_path(self, _fake_home):
-        assert _default_db_path() == _fake_home / ".nlm" / "data" / "nlm.sqlite3"
+    def test_default_db_path(self, fake_home):
+        assert _default_db_path() == fake_home / ".nlm" / "data" / "nlm.sqlite3"
 
 
 class TestPragmas:
@@ -126,11 +126,11 @@ class TestConnectionLifecycle:
         value = await run_db(lambda c: c.execute("SELECT x FROM t").fetchone()[0])
         assert value == 7
 
-    async def test_creates_db_at_expected_path(self, _fake_home):
+    async def test_creates_db_at_expected_path(self, fake_home):
         await run_db(lambda c: None)
-        assert (_fake_home / ".nlm" / "data" / "nlm.sqlite3").is_file()
+        assert (fake_home / ".nlm" / "data" / "nlm.sqlite3").is_file()
 
-    async def test_explicit_db_path_overrides_default(self, _fake_home, tmp_path):
+    async def test_explicit_db_path_overrides_default(self, fake_home, tmp_path):
         """An explicit db_path is used verbatim, not _default_db_path()."""
         target = tmp_path / "custom" / "elsewhere.sqlite3"
 
@@ -147,7 +147,7 @@ class TestConnectionLifecycle:
         # The write landed at the given path, and the default location was never
         # created (the parent dir under the fake home stays absent).
         assert target.is_file()
-        assert not (_fake_home / ".nlm" / "data" / "nlm.sqlite3").exists()
+        assert not (fake_home / ".nlm" / "data" / "nlm.sqlite3").exists()
 
 
 class TestConcurrency:
@@ -168,6 +168,7 @@ class TestConcurrency:
         def _insert(i):
             def _fn(c):
                 c.execute("INSERT INTO t VALUES (?)", (i,))
+
             return _fn
 
         results = await asyncio.gather(
@@ -209,7 +210,9 @@ class TestTransactions:
 
         with pytest.raises(ValueError, match="boom"):
             await run_db(_insert_then_raise, db_path=db, write=True)
-        count = await run_db(lambda c: c.execute("SELECT COUNT(*) FROM t").fetchone()[0], db_path=db)
+        count = await run_db(
+            lambda c: c.execute("SELECT COUNT(*) FROM t").fetchone()[0], db_path=db
+        )
         assert count == 0
 
     async def test_write_lock_held_during_fn(self, tmp_path):
@@ -241,7 +244,7 @@ class TestTransactions:
             c.execute("INSERT INTO t VALUES (9)")
             raise ValueError("boom")
 
-        with pytest.raises(ValueError) as excinfo:
+        with pytest.raises(ValueError):
             await run_db(_partial_read_then_raise, db_path=db, write=True)
         # excinfo is still in scope here, so the traceback (and cur) are alive.
         assert not _write_locked(db)
@@ -269,7 +272,7 @@ class TestTransactions:
 class TestExceptionSafety:
     """_run must close the connection whether fn succeeds or raises."""
 
-    def test_connection_closed_when_fn_raises(self, _fake_home):
+    def test_connection_closed_when_fn_raises(self, fake_home):
         captured = {}
         real_connect = sqlite3.connect
 
@@ -281,7 +284,7 @@ class TestExceptionSafety:
         def _boom(_conn):
             raise ValueError("boom")
 
-        db_path = _fake_home / ".nlm" / "data" / "nlm.sqlite3"
+        db_path = fake_home / ".nlm" / "data" / "nlm.sqlite3"
         with mock.patch("sqlite3.connect", side_effect=_spy):
             with pytest.raises(ValueError, match="boom"):
                 _run(db_path, _boom)
@@ -304,9 +307,9 @@ class TestPosixPermissions:
         yield
         os.umask(old_umask)
 
-    async def test_directory_permissions(self, _fake_home):
+    async def test_directory_permissions(self, fake_home):
         # ~/.nlm already exists at 0o755, the state a user has today.
-        nlm_dir = _fake_home / ".nlm"
+        nlm_dir = fake_home / ".nlm"
         nlm_dir.mkdir()
         nlm_dir.chmod(0o755)
         await run_db(lambda c: None)
@@ -321,15 +324,15 @@ class TestPosixPermissions:
         await run_db(lambda c: None, db_path=custom / "t.sqlite3")
         assert stat.S_IMODE(custom.stat().st_mode) == 0o755
 
-    async def test_db_file_permissions(self, _fake_home, permissive_umask):
+    async def test_db_file_permissions(self, fake_home, permissive_umask):
         await run_db(lambda c: None)
-        db_file = _fake_home / ".nlm" / "data" / "nlm.sqlite3"
+        db_file = fake_home / ".nlm" / "data" / "nlm.sqlite3"
         assert stat.S_IMODE(db_file.stat().st_mode) == 0o600
 
-    async def test_wal_sidecars_are_private(self, _fake_home, permissive_umask):
+    async def test_wal_sidecars_are_private(self, fake_home, permissive_umask):
         """Sidecars take the main file's mode, which _run sets to 0o600 before
         the first transaction; no sidecar chmod exists."""
-        db_file = _fake_home / ".nlm" / "data" / "nlm.sqlite3"
+        db_file = fake_home / ".nlm" / "data" / "nlm.sqlite3"
 
         def _modes_inside_fn(c):
             # Inside the transaction both sidecars already exist.

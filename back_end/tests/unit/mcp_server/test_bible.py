@@ -153,7 +153,6 @@ class TestGetChapter:
         assert "error" not in result
 
 
-
 class TestGetBibleChunk:
     """Tests for get_bible_chunk tool (paginated verse access)"""
 
@@ -236,9 +235,7 @@ class TestGetBibleChunkSaveToFile:
 
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
-        result = await get_bible_chunk(
-            mock_mcp_db, "english", save_to_file="test_output"
-        )
+        result = await get_bible_chunk(mock_mcp_db, "english", save_to_file="test_output")
 
         # Should return file info, not verses
         assert "saved_to" in result
@@ -254,9 +251,7 @@ class TestGetBibleChunkSaveToFile:
 
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
-        result = await get_bible_chunk(
-            mock_mcp_db, "english", save_to_file="verses_file"
-        )
+        await get_bible_chunk(mock_mcp_db, "english", save_to_file="verses_file")
 
         assert (tmp_path / "verses_file.json").exists()
 
@@ -272,22 +267,19 @@ class TestGetBibleChunkSaveToFile:
         assert "saved_to" not in result
 
     @pytest.mark.asyncio
-    async def test_save_to_file_contains_correct_data(
-        self, mock_mcp_db, tmp_path, monkeypatch
-    ):
+    async def test_save_to_file_contains_correct_data(self, mock_mcp_db, tmp_path, monkeypatch):
         """Saved file contains the verse data"""
         import json
+
         from mcp_server.tools import base
         from mcp_server.tools.bible import get_bible_chunk
 
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
-        result = await get_bible_chunk(
-            mock_mcp_db, "english", save_to_file="data_check"
-        )
+        await get_bible_chunk(mock_mcp_db, "english", save_to_file="data_check")
 
         saved_file = tmp_path / "data_check.json"
-        content = json.loads(saved_file.read_text(encoding='utf-8'))
+        content = json.loads(saved_file.read_text(encoding="utf-8"))
 
         assert "verses" in content
         assert "total" in content
@@ -299,9 +291,7 @@ class TestGetBibleChunkSaveToFile:
         """Invalid filename returns error response"""
         from mcp_server.tools.bible import get_bible_chunk
 
-        result = await get_bible_chunk(
-            mock_mcp_db, "english", save_to_file="invalid file!"
-        )
+        result = await get_bible_chunk(mock_mcp_db, "english", save_to_file="invalid file!")
 
         assert "error" in result
         assert result["error"]["code"] == "invalid_input"
@@ -312,17 +302,16 @@ class TestGetBibleChunkSaveToFile:
     ):
         """record_count matches number of verses"""
         import json
+
         from mcp_server.tools import base
         from mcp_server.tools.bible import get_bible_chunk
 
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
-        result = await get_bible_chunk(
-            mock_mcp_db, "english", limit=2, save_to_file="count_check"
-        )
+        result = await get_bible_chunk(mock_mcp_db, "english", limit=2, save_to_file="count_check")
 
         saved_file = tmp_path / "count_check.json"
-        content = json.loads(saved_file.read_text(encoding='utf-8'))
+        content = json.loads(saved_file.read_text(encoding="utf-8"))
 
         assert result["record_count"] == len(content["verses"])
 
@@ -330,12 +319,13 @@ class TestGetBibleChunkSaveToFile:
     async def test_save_to_file_with_filters(self, mock_mcp_db, tmp_path, monkeypatch):
         """Filters (book_code, offset, limit) still work with save_to_file"""
         import json
+
         from mcp_server.tools import base
         from mcp_server.tools.bible import get_bible_chunk
 
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
-        result = await get_bible_chunk(
+        await get_bible_chunk(
             mock_mcp_db,
             "english",
             book_code="genesis",
@@ -345,7 +335,7 @@ class TestGetBibleChunkSaveToFile:
         )
 
         saved_file = tmp_path / "filtered.json"
-        content = json.loads(saved_file.read_text(encoding='utf-8'))
+        content = json.loads(saved_file.read_text(encoding="utf-8"))
 
         # Filters should be applied
         for verse in content["verses"]:
@@ -356,9 +346,7 @@ class TestGetBibleChunkSaveToFile:
         """Language validation happens before file save"""
         from mcp_server.tools.bible import get_bible_chunk
 
-        result = await get_bible_chunk(
-            mock_mcp_db, "nonexistent", save_to_file="should_not_create"
-        )
+        result = await get_bible_chunk(mock_mcp_db, "nonexistent", save_to_file="should_not_create")
 
         assert "error" in result
         assert result["error"]["code"] == "not_found"
@@ -410,9 +398,7 @@ class TestSaveBibleBatches:
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
         # English has 10 verses, batch_size=4 means 3 batches
-        result = await save_bible_batches(
-            mock_mcp_db, "english", batch_size=4, batch_end=None
-        )
+        result = await save_bible_batches(mock_mcp_db, "english", batch_size=4, batch_end=None)
 
         assert result["batches_saved"] == 3
         assert result["total_batches_available"] == 3
@@ -427,9 +413,7 @@ class TestSaveBibleBatches:
 
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
-        result = await save_bible_batches(
-            mock_mcp_db, "english", batch_size=5, batch_end=1
-        )
+        result = await save_bible_batches(mock_mcp_db, "english", batch_size=5, batch_end=1)
 
         assert "batches_saved" in result
         assert "files" in result
@@ -446,9 +430,7 @@ class TestSaveBibleBatches:
 
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
-        result = await save_bible_batches(
-            mock_mcp_db, "english", batch_size=5, batch_end=1
-        )
+        result = await save_bible_batches(mock_mcp_db, "english", batch_size=5, batch_end=1)
 
         file_info = result["files"][0]
         assert "batch" in file_info
@@ -462,6 +444,7 @@ class TestSaveBibleBatches:
     async def test_batch_one_indexed(self, mock_mcp_db, tmp_path, monkeypatch):
         """Batch 1 starts at offset 0 (verse 1), batch 2 at batch_size"""
         import json
+
         from mcp_server.tools import base
         from mcp_server.tools.bible import save_bible_batches
 
@@ -473,7 +456,7 @@ class TestSaveBibleBatches:
 
         # Read the saved file and check first verse is verse 1
         saved_file = tmp_path / result["files"][0]["filename"]
-        content = json.loads(saved_file.read_text(encoding='utf-8'))
+        content = json.loads(saved_file.read_text(encoding="utf-8"))
         assert content["verses"][0]["verse"] == 1
 
     @pytest.mark.asyncio
@@ -485,9 +468,7 @@ class TestSaveBibleBatches:
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
         # English has 10 verses, batch_size=4 means batches of 4, 4, 2
-        result = await save_bible_batches(
-            mock_mcp_db, "english", batch_size=4
-        )
+        result = await save_bible_batches(mock_mcp_db, "english", batch_size=4)
 
         # Last batch should have only 2 verses
         last_file = result["files"][-1]
@@ -501,9 +482,7 @@ class TestSaveBibleBatches:
 
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
-        result = await save_bible_batches(
-            mock_mcp_db, "english", batch_size=4
-        )
+        result = await save_bible_batches(mock_mcp_db, "english", batch_size=4)
 
         total_from_files = sum(f["record_count"] for f in result["files"])
         assert total_from_files == result["verses_saved"]
@@ -518,9 +497,7 @@ class TestSaveBibleBatches:
 
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
-        result = await save_bible_batches(
-            mock_mcp_db, "english", batch_size=5
-        )
+        result = await save_bible_batches(mock_mcp_db, "english", batch_size=5)
 
         assert result["files"][0]["filename"].endswith("_001.json")
         assert result["files"][1]["filename"].endswith("_002.json")
@@ -547,9 +524,7 @@ class TestSaveBibleBatches:
 
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
-        result = await save_bible_batches(
-            mock_mcp_db, "english", batch_size=10
-        )
+        result = await save_bible_batches(mock_mcp_db, "english", batch_size=10)
 
         assert result["files"][0]["filename"].startswith("english_batch_")
 
@@ -564,9 +539,7 @@ class TestSaveBibleBatches:
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
         # Query a book that has no verses in test data
-        result = await save_bible_batches(
-            mock_mcp_db, "english", book_code="revelation"
-        )
+        result = await save_bible_batches(mock_mcp_db, "english", book_code="revelation")
 
         assert result["batches_saved"] == 0
         assert result["files"] == []
@@ -581,15 +554,15 @@ class TestSaveBibleBatches:
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
         # English has 10 verses, batch_size=5 means 2 batches. Ask for 100.
-        result = await save_bible_batches(
-            mock_mcp_db, "english", batch_size=5, batch_end=100
-        )
+        result = await save_bible_batches(mock_mcp_db, "english", batch_size=5, batch_end=100)
 
         assert result["batches_saved"] == 2
         assert result["last_batch"] == 2
 
     @pytest.mark.asyncio
-    async def test_batch_start_exceeds_total_returns_empty(self, mock_mcp_db, tmp_path, monkeypatch):
+    async def test_batch_start_exceeds_total_returns_empty(
+        self, mock_mcp_db, tmp_path, monkeypatch
+    ):
         """batch_start > total_batches returns empty result (not error)"""
         from mcp_server.tools import base
         from mcp_server.tools.bible import save_bible_batches
@@ -597,9 +570,7 @@ class TestSaveBibleBatches:
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
         # English has 2 batches with batch_size=5. Ask for batch 10.
-        result = await save_bible_batches(
-            mock_mcp_db, "english", batch_size=5, batch_start=10
-        )
+        result = await save_bible_batches(mock_mcp_db, "english", batch_size=5, batch_start=10)
 
         assert result["batches_saved"] == 0
         assert result["files"] == []
@@ -612,9 +583,7 @@ class TestSaveBibleBatches:
         """batch_start > batch_end (explicit) returns error"""
         from mcp_server.tools.bible import save_bible_batches
 
-        result = await save_bible_batches(
-            mock_mcp_db, "english", batch_start=5, batch_end=3
-        )
+        result = await save_bible_batches(mock_mcp_db, "english", batch_start=5, batch_end=3)
 
         assert "error" in result
         assert result["error"]["code"] == "invalid_input"
@@ -634,9 +603,7 @@ class TestSaveBibleBatches:
         """Invalid book_code returns error"""
         from mcp_server.tools.bible import save_bible_batches
 
-        result = await save_bible_batches(
-            mock_mcp_db, "english", book_code="invalid book!"
-        )
+        result = await save_bible_batches(mock_mcp_db, "english", book_code="invalid book!")
 
         assert "error" in result
         assert result["error"]["code"] == "invalid_input"
@@ -698,9 +665,7 @@ class TestSaveBibleBatches:
         """filename_prefix with spaces/special chars returns error"""
         from mcp_server.tools.bible import save_bible_batches
 
-        result = await save_bible_batches(
-            mock_mcp_db, "english", filename_prefix="bad prefix!"
-        )
+        result = await save_bible_batches(mock_mcp_db, "english", filename_prefix="bad prefix!")
 
         assert "error" in result
         assert result["error"]["code"] == "invalid_input"
@@ -711,6 +676,7 @@ class TestSaveBibleBatches:
     async def test_book_filter(self, mock_mcp_db, tmp_path, monkeypatch):
         """book_code filter limits to one book"""
         import json
+
         from mcp_server.tools import base
         from mcp_server.tools.bible import save_bible_batches
 
@@ -722,10 +688,9 @@ class TestSaveBibleBatches:
 
         # Read saved file and verify all verses are genesis
         saved_file = tmp_path / result["files"][0]["filename"]
-        content = json.loads(saved_file.read_text(encoding='utf-8'))
+        content = json.loads(saved_file.read_text(encoding="utf-8"))
         for verse in content["verses"]:
             assert verse["book_code"] == "genesis"
-
 
 
 class TestGetParallelVerses:
@@ -773,9 +738,7 @@ class TestGetParallelVerses:
         """chapter=0 returns error"""
         from mcp_server.tools.bible import get_parallel_verses
 
-        result = await get_parallel_verses(
-            mock_mcp_db, ["english", "heb"], "genesis", 0
-        )
+        result = await get_parallel_verses(mock_mcp_db, ["english", "heb"], "genesis", 0)
 
         assert "error" in result
         assert result["error"]["code"] == "invalid_input"
@@ -786,9 +749,7 @@ class TestGetParallelVerses:
         """chapter=-1 returns error"""
         from mcp_server.tools.bible import get_parallel_verses
 
-        result = await get_parallel_verses(
-            mock_mcp_db, ["english", "heb"], "genesis", -1
-        )
+        result = await get_parallel_verses(mock_mcp_db, ["english", "heb"], "genesis", -1)
 
         assert "error" in result
         assert result["error"]["code"] == "invalid_input"
@@ -811,8 +772,7 @@ class TestGetParallelVerses:
         from mcp_server.tools.bible import get_parallel_verses
 
         result = await get_parallel_verses(
-            mock_mcp_db, ["english", "heb"], "genesis", 1,
-            verse_start=10, verse_end=5
+            mock_mcp_db, ["english", "heb"], "genesis", 1, verse_start=10, verse_end=5
         )
 
         assert "error" in result
@@ -824,9 +784,7 @@ class TestGetParallelVerses:
         """Nonexistent language returns error"""
         from mcp_server.tools.bible import get_parallel_verses
 
-        result = await get_parallel_verses(
-            mock_mcp_db, ["english", "nonexistent"], "genesis", 1
-        )
+        result = await get_parallel_verses(mock_mcp_db, ["english", "nonexistent"], "genesis", 1)
 
         assert "error" in result
         assert result["error"]["code"] == "not_found"
@@ -1092,9 +1050,7 @@ class TestGetParallelVerses:
         """Chapter that doesn't exist returns empty parallel_verses"""
         from mcp_server.tools.bible import get_parallel_verses
 
-        result = await get_parallel_verses(
-            mock_mcp_db, ["english", "heb"], "genesis", 999
-        )
+        result = await get_parallel_verses(mock_mcp_db, ["english", "heb"], "genesis", 999)
 
         assert "error" not in result
         assert result["parallel_verses"] == []
@@ -1113,8 +1069,13 @@ class TestGetParallelVerses:
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
         result = await get_parallel_verses(
-            mock_mcp_db, ["english", "heb"], "genesis", 1,
-            verse_start=1, verse_end=3, save_to_file="parallel_test"
+            mock_mcp_db,
+            ["english", "heb"],
+            "genesis",
+            1,
+            verse_start=1,
+            verse_end=3,
+            save_to_file="parallel_test",
         )
 
         assert "saved_to" in result
@@ -1122,24 +1083,28 @@ class TestGetParallelVerses:
         assert "parallel_verses" not in result
 
     @pytest.mark.asyncio
-    async def test_parallel_save_to_file_creates_file(
-        self, mock_mcp_db, tmp_path, monkeypatch
-    ):
+    async def test_parallel_save_to_file_creates_file(self, mock_mcp_db, tmp_path, monkeypatch):
         """File is actually created with correct data"""
         import json
+
         from mcp_server.tools import base
         from mcp_server.tools.bible import get_parallel_verses
 
         monkeypatch.setattr(base, "TEMP_FILES_DIR", tmp_path)
 
-        result = await get_parallel_verses(
-            mock_mcp_db, ["english", "heb"], "genesis", 1,
-            verse_start=1, verse_end=3, save_to_file="parallel_output"
+        await get_parallel_verses(
+            mock_mcp_db,
+            ["english", "heb"],
+            "genesis",
+            1,
+            verse_start=1,
+            verse_end=3,
+            save_to_file="parallel_output",
         )
 
         saved_file = tmp_path / "parallel_output.json"
         assert saved_file.exists()
 
-        content = json.loads(saved_file.read_text(encoding='utf-8'))
+        content = json.loads(saved_file.read_text(encoding="utf-8"))
         assert "parallel_verses" in content
         assert "languages" in content

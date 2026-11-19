@@ -55,6 +55,7 @@ class SetupAuthError(Exception):
 # ─── Paths — resolved fresh on every call, never cached at import time, so
 # tests can redirect them by monkeypatching Path.home(). ────────────────────
 
+
 def _credentials_path() -> Path:
     return Path.home() / ".nlm" / "mongodb_credentials.env"
 
@@ -70,6 +71,7 @@ def _mongod_bin() -> Path:
 
 # ─── mongod lifecycle — same spawn and lock-file policy as
 # tests/conftest.py::_ensure_mongod, plus --auth. ───────────────────────────
+
 
 def _port_open() -> bool:
     try:
@@ -98,10 +100,21 @@ def _spawn_mongod() -> subprocess.Popen:
     print("Started a temporary MongoDB instance — do not launch the app until this finishes.")
 
     proc = subprocess.Popen(
-        [str(mongod_bin), "--port", str(PORT), "--dbpath", str(db_path), "--bind_ip", HOST, "--auth"],
+        [
+            str(mongod_bin),
+            "--port",
+            str(PORT),
+            "--dbpath",
+            str(db_path),
+            "--bind_ip",
+            HOST,
+            "--auth",
+        ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        env={**os.environ, "GLIBC_TUNABLES": "glibc.pthread.rseq=0"} if sys.platform == "linux" else {**os.environ},
+        env={**os.environ, "GLIBC_TUNABLES": "glibc.pthread.rseq=0"}
+        if sys.platform == "linux"
+        else {**os.environ},
     )
 
     for _ in range(30):
@@ -132,6 +145,7 @@ def _stop_mongod(proc: subprocess.Popen) -> None:
 
 # ─── Credential helpers ─────────────────────────────────────────────────────
 
+
 def _generate_password() -> str:
     # base64url, not standard base64: a MongoDB URI requires percent-encoding
     # of : / ? # [ ] @ % in userinfo, and standard base64's alphabet ('/','+')
@@ -150,7 +164,9 @@ def _anonymous_uri() -> str:
 
 
 def _client(uri: str) -> MongoClient:
-    return MongoClient(uri, serverSelectionTimeoutMS=SERVER_SELECTION_TIMEOUT_MS, directConnection=True)
+    return MongoClient(
+        uri, serverSelectionTimeoutMS=SERVER_SELECTION_TIMEOUT_MS, directConnection=True
+    )
 
 
 def _load_existing_settings():
@@ -158,7 +174,7 @@ def _load_existing_settings():
         return None
     try:
         return MongoDBSettings.create_from_credentials()
-    except (FileNotFoundError, ValueError):
+    except FileNotFoundError, ValueError:
         return None
 
 
@@ -203,8 +219,8 @@ def _write_credentials_file(connection_string: str, database_name: str) -> None:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp_name, 0o600)
-        os.replace(tmp_name, str(_credentials_path()))
+        Path(tmp_name).chmod(0o600)
+        Path(tmp_name).replace(_credentials_path())
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise
@@ -212,12 +228,15 @@ def _write_credentials_file(connection_string: str, database_name: str) -> None:
 
 # ─── The decision tree ──────────────────────────────────────────────────────
 
+
 def _demote(connection_string: str, database_name: str) -> None:
     # A userAdminAnyDatabase holder can update its own roles down to
     # readWrite, but afterwards cannot re-grant itself anything broader —
     # this is what makes create-then-demote safe to leave interrupted.
     with _client(connection_string) as client:
-        client.admin.command("updateUser", APP_USER, roles=[{"role": "readWrite", "db": database_name}])
+        client.admin.command(
+            "updateUser", APP_USER, roles=[{"role": "readWrite", "db": database_name}]
+        )
 
 
 def _verify(connection_string: str, database_name: str) -> None:
@@ -248,7 +267,9 @@ def _create_then_demote(database_name: str) -> str:
 
     try:
         with _client(_anonymous_uri()) as client:
-            client.admin.command("createUser", APP_USER, pwd=password, roles=["userAdminAnyDatabase"])
+            client.admin.command(
+                "createUser", APP_USER, pwd=password, roles=["userAdminAnyDatabase"]
+            )
     except OperationFailure as e:
         if e.code == 13:
             raise SetupAuthError(_RECOVERY_MESSAGE) from e
@@ -268,7 +289,9 @@ def _handle_auth_on(existing_settings, database_name: str) -> None:
     # configured" or a resumable interrupted run. A missing file or a
     # passwordless upgrade file falls through to create-then-demote — the
     # plan's "the stored credential does not authenticate" branch.
-    if existing_settings is not None and _uri_has_userinfo(existing_settings.mongodb_connection_string):
+    if existing_settings is not None and _uri_has_userinfo(
+        existing_settings.mongodb_connection_string
+    ):
         try:
             with _client(existing_settings.mongodb_connection_string) as client:
                 client[database_name].list_collection_names()
@@ -304,7 +327,9 @@ def _handle_auth_off(database_name: str) -> None:
 
     with _client(_anonymous_uri()) as client:
         client.admin.command(
-            "createUser", APP_USER, pwd=password,
+            "createUser",
+            APP_USER,
+            pwd=password,
             roles=[{"role": "readWrite", "db": database_name}],
         )
     _write_credentials_file(uri, database_name)
@@ -322,7 +347,9 @@ def run() -> None:
             print(f"Using the MongoDB instance already listening on {HOST}:{PORT}.")
 
         existing_settings = _load_existing_settings()
-        database_name = existing_settings.database_name if existing_settings else _resolve_new_database_name()
+        database_name = (
+            existing_settings.database_name if existing_settings else _resolve_new_database_name()
+        )
 
         try:
             with _client(_anonymous_uri()) as client:
@@ -333,7 +360,9 @@ def run() -> None:
                 raise
             auth_is_on = True
         except (ConnectionFailure, ServerSelectionTimeoutError, ConfigurationError) as e:
-            raise SetupAuthError(f"Could not reach MongoDB at {HOST}:{PORT}: {redact(str(e))}") from e
+            raise SetupAuthError(
+                f"Could not reach MongoDB at {HOST}:{PORT}: {redact(str(e))}"
+            ) from e
 
         if auth_is_on:
             _handle_auth_on(existing_settings, database_name)

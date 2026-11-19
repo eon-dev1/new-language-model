@@ -16,15 +16,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from pymongo.errors import OperationFailure
 
 import db_connector.setup_auth as setup_auth
 from db_connector.settings import MongoDBSettings
-from pymongo.errors import OperationFailure
 
 pytestmark = pytest.mark.integration
 
 
 # ─── Scratch environment ─────────────────────────────────────────────────
+
 
 @dataclass
 class Scratch:
@@ -69,6 +70,7 @@ def scratch(tmp_path, monkeypatch):
 
 # ─── Bare mongod helpers — the test's own spawner, independent of setup_auth ──
 
+
 def _port_open(port: int) -> bool:
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -87,7 +89,15 @@ def _spawn_bare_mongod(scratch: Scratch, auth: bool) -> subprocess.Popen:
     (db_path / "WiredTiger.lock").unlink(missing_ok=True)
     (db_path / "mongod.lock").unlink(missing_ok=True)
 
-    args = [str(mongod_bin), "--port", str(scratch.port), "--dbpath", str(db_path), "--bind_ip", "127.0.0.1"]
+    args = [
+        str(mongod_bin),
+        "--port",
+        str(scratch.port),
+        "--dbpath",
+        str(db_path),
+        "--bind_ip",
+        "127.0.0.1",
+    ]
     if auth:
         args.append("--auth")
 
@@ -95,7 +105,9 @@ def _spawn_bare_mongod(scratch: Scratch, auth: bool) -> subprocess.Popen:
         args,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        env={**os.environ, "GLIBC_TUNABLES": "glibc.pthread.rseq=0"} if sys.platform == "linux" else {**os.environ},
+        env={**os.environ, "GLIBC_TUNABLES": "glibc.pthread.rseq=0"}
+        if sys.platform == "linux"
+        else {**os.environ},
     )
     for _ in range(30):
         if proc.poll() is not None:
@@ -147,6 +159,7 @@ def _assert_role_restricted(connection_string: str, database_name: str) -> None:
 
 # ─── Step 2 — Case A: new user ──────────────────────────────────────────────
 
+
 def test_case_a_spawns_and_stops_its_own_mongod(scratch):
     assert not _port_open(scratch.port)
 
@@ -176,6 +189,7 @@ def test_case_a_end_state(scratch):
 
 # ─── Step 3 — Case D: idempotency ───────────────────────────────────────────
 
+
 def test_case_d_idempotent(scratch):
     proc = _spawn_bare_mongod(scratch, auth=True)
     try:
@@ -191,6 +205,7 @@ def test_case_d_idempotent(scratch):
 
 
 # ─── Step 4 — Case C: existing install with real data ───────────────────────
+
 
 def test_case_c_preserves_data_and_avoids_double_spawn(scratch, monkeypatch):
     proc = _spawn_bare_mongod(scratch, auth=False)
@@ -229,6 +244,7 @@ def test_case_c_preserves_data_and_avoids_double_spawn(scratch, monkeypatch):
 
 # ─── Upgrade: passwordless credential against an --auth mongod ───────────────
 
+
 def test_upgrade_passwordless_credential_creates_and_demotes(scratch):
     # The real upgrade state: a passwordless credentials file already exists,
     # and mongod is enforcing --auth with zero users. An anonymous read returns
@@ -246,6 +262,7 @@ def test_upgrade_passwordless_credential_creates_and_demotes(scratch):
         settings = MongoDBSettings.create_from_credentials()
         assert settings.database_name == "legacy_db"  # preserved
         from pymongo.uri_parser import parse_uri
+
         assert parse_uri(settings.mongodb_connection_string)["username"] == setup_auth.APP_USER
         _assert_role_restricted(settings.mongodb_connection_string, settings.database_name)
     finally:
@@ -259,13 +276,16 @@ def test_upgrade_passwordless_credential_creates_and_demotes(scratch):
 
 # ─── Step 6b — Interrupted create-then-demote ───────────────────────────────
 
+
 def test_resumes_when_killed_between_createUser_and_demote(scratch):
     proc = _spawn_bare_mongod(scratch, auth=True)
     try:
         password = setup_auth._generate_password()
         uri = setup_auth._build_uri(password)
         with setup_auth._client(setup_auth._anonymous_uri()) as client:
-            client.admin.command("createUser", setup_auth.APP_USER, pwd=password, roles=["userAdminAnyDatabase"])
+            client.admin.command(
+                "createUser", setup_auth.APP_USER, pwd=password, roles=["userAdminAnyDatabase"]
+            )
         setup_auth._write_credentials_file(uri, "nlm_translator")
         # Deliberately no _demote() call — simulates the interrupted window.
 
@@ -283,7 +303,9 @@ def test_refuses_when_killed_between_createUser_and_file_write(scratch, capsys):
     try:
         password = setup_auth._generate_password()
         with setup_auth._client(setup_auth._anonymous_uri()) as client:
-            client.admin.command("createUser", setup_auth.APP_USER, pwd=password, roles=["userAdminAnyDatabase"])
+            client.admin.command(
+                "createUser", setup_auth.APP_USER, pwd=password, roles=["userAdminAnyDatabase"]
+            )
         # No credentials file written — simulates a crash before the write.
 
         exit_code = setup_auth.main()
@@ -297,6 +319,7 @@ def test_refuses_when_killed_between_createUser_and_file_write(scratch, capsys):
 
 
 # ─── Step 8 — Refusal state ──────────────────────────────────────────────────
+
 
 def test_refusal_state_attempts_no_repair(scratch, capsys):
     proc = _spawn_bare_mongod(scratch, auth=True)
