@@ -3,14 +3,24 @@
 Pytest fixtures for FastAPI route testing.
 
 Uses httpx AsyncClient with the actual FastAPI app for integration testing.
-Tests use the real MongoDB connection to verify end-to-end behavior.
+Two families of fixtures, one per database. A test uses one family, not both:
+``sqlite_db`` makes Mongo unreachable, so it cannot be combined with
+``connected_db`` / ``async_client``.
 
-Fixture Dependency Graph:
+MongoDB (tests use the real MongoDB connection):
+
     mongodb_settings (sync)
            ↓
     connected_db (async, connected with auto-cleanup)
            ↓
     async_client (async, httpx client with app + db override)
+
+SQLite (a fresh temp file per test; ``sqlite_db`` lives in tests/conftest.py):
+
+    sqlite_db (async, temp file with schema, run_db default redirected)
+           ↓
+    sqlite_client (async, httpx client with app; no dependency override needed
+                   because routes reach the file through run_db's default path)
 """
 
 from collections.abc import AsyncGenerator
@@ -75,6 +85,20 @@ async def async_client(connected_db) -> AsyncGenerator[AsyncClient]:
 
     # Clear overrides after test
     app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
+async def sqlite_client(sqlite_db) -> AsyncGenerator[AsyncClient]:
+    """
+    Provide an async HTTP client for testing routes backed by SQLite.
+
+    Requests ``sqlite_db``, so every path-less ``run_db`` call a route makes
+    reaches that test's temp file. Installs no ``get_db`` override and does not
+    touch ``app.dependency_overrides``.
+    """
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://localhost") as client:
+        yield client
 
 
 # === CLEANUP FIXTURES ===

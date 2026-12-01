@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
 # Add the back_end directory to Python path for imports
 # This allows imports like `from utils.usfm_parser import ...`
@@ -16,7 +17,11 @@ backend_dir = Path(__file__).parent.parent
 if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
 
+from db_connector import sqlite_connection
 from db_connector.auth_probe import AuthEnforcementError, verify_auth_enforced
+from db_connector.connection import MongoDBConnector
+from db_connector.sqlite_connection import run_db
+from db_connector.sqlite_schema import init_schema
 from shared.logging_setup import install_logging
 
 install_logging()
@@ -101,3 +106,51 @@ def _ensure_mongod():
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+
+
+@pytest_asyncio.fixture
+async def sqlite_db(tmp_path, monkeypatch):
+    """
+    Give the test a fresh SQLite file with the schema built, and return its Path.
+
+    For tests of code that calls ``run_db`` without a ``db_path``: the default
+    database location is redirected to the returned file, so that code never
+    touches ``~/.nlm/data/``. ``sqlite_connection._default_db_path`` is patched
+    rather than ``Path.home``, because ``Path.home`` also locates the MongoDB
+    credentials file and the bundled mongod binary.
+
+    The file is built with ``init_schema`` only, so tables are empty (no English
+    row); a test that needs it calls ``run_db(seed_required_data, write=True)``.
+
+    Mongo is made unreachable for the duration of the test, so code that still
+    uses it fails loudly instead of silently reading or writing the developer's
+    real database:
+    - ``MongoDBConnector.connect`` raises ``AssertionError``.
+    - The two lazily created, module-level connectors (``_global_connector`` and
+      the MCP server's ``_db``) are cleared. Otherwise a connector left over from
+      an earlier test would be returned without ``connect`` ever being called.
+      monkeypatch restores them afterwards.
+
+    A test that genuinely needs both databases must undo these patches itself,
+    and must not also request a Mongo fixture such as ``connected_db``: whether
+    that fixture runs before or after the ``connect`` patch depends on fixture
+    order.
+    """
+    db_path = tmp_path / ".nlm" / "data" / "nlm.sqlite3"
+    monkeypatch.setattr(sqlite_connection, "_default_db_path", lambda: db_path)
+    # Safety interlock: if the redirect stops working (e.g. the function is
+    # renamed or looked up differently), fail here, before anything can create
+    # or open a database in the real home directory.
+    assert sqlite_connection._default_db_path() == db_path
+
+    async def refuse_mongo(self):
+        raise AssertionError("test touched Mongo through MongoDBConnector.connect")
+
+    monkeypatch.setattr(MongoDBConnector, "connect", refuse_mongo)
+    # String targets: the MCP server module is imported only when this fixture runs.
+    monkeypatch.setattr("db_connector.connection._global_connector", None)
+    monkeypatch.setattr("mcp_server.server._db", None)
+
+    # Explicit path, so building the schema never depends on the redirect.
+    await run_db(init_schema, db_path, write=True)
+    return db_path

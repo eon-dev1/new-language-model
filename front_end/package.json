@@ -1,6 +1,6 @@
 {
   "name": "new-language-model",
-  "version": "1.2.0",
+  "version": "0.0.1",
   "description": "New Language Model",
   "main": "dist/main/main.js",
   "author": "Eon Dev",

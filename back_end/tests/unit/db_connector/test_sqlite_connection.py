@@ -18,6 +18,8 @@ import logging
 import os
 import sqlite3
 import stat
+import threading
+import time
 from unittest import mock
 
 import pytest
@@ -182,6 +184,80 @@ class TestConcurrency:
         assert count == n
 
 
+class TestFirstOpenRace:
+    """The WAL switch on a brand-new file fails fast with SQLITE_BUSY instead of
+    waiting out the connect timeout, so run_db retries it.
+
+    The stand-in here is a connection holding a write lock on a new file that is
+    still in rollback-journal mode. It reproduces the fast failure and so tests
+    the retry mechanics; it does not reproduce two run_db calls switching the same
+    new file against each other, which needs separate processes to exercise.
+    """
+
+    @pytest.fixture
+    def lock_holder(self, tmp_path):
+        """Yield (db_path, release): a new file whose write lock is held by another
+        connection until ``release`` is set (or the test ends)."""
+        db_path = tmp_path / "x.sqlite3"
+        locked = threading.Event()
+        release = threading.Event()
+
+        def _hold():
+            # Opened, used and closed on this one thread: a connection may not cross
+            # threads. Default connect timeout (not 0), so the COMMIT below waits out
+            # run_db's brief shared-lock probes instead of failing with BUSY.
+            conn = sqlite3.connect(db_path, isolation_level=None)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("CREATE TABLE t (x)")
+                locked.set()
+                release.wait()
+                conn.execute("COMMIT")
+            finally:
+                conn.close()
+
+        holder = threading.Thread(target=_hold)
+        holder.start()
+        try:
+            # Bounded waits: a holder that dies early must fail the test, not hang it.
+            assert locked.wait(5), "lock holder never took the write lock"
+            yield db_path, release
+        finally:
+            release.set()
+            holder.join(timeout=5)
+            assert not holder.is_alive(), "lock holder did not finish"
+
+    async def test_waits_for_lock_held_during_first_open(self, lock_holder):
+        db_path, release = lock_holder
+        # t0 precedes the timer, so the release is at least 0.3 s after t0 and
+        # run_db cannot return before it: the elapsed bound is deterministic.
+        started = time.perf_counter()
+        timer = threading.Timer(0.3, release.set)  # only sets an event, no sqlite use
+        timer.start()
+        try:
+            mode = await run_db(
+                lambda c: c.execute("PRAGMA journal_mode").fetchone()[0], db_path=db_path
+            )
+        finally:
+            timer.cancel()
+        elapsed = time.perf_counter() - started
+
+        assert mode == "wal"
+        assert elapsed >= 0.25, "returned before the lock was released: did not wait"
+
+    async def test_gives_up_after_budget_and_raises_busy(self, lock_holder, monkeypatch):
+        db_path, _ = lock_holder  # never released until the fixture tears down
+        monkeypatch.setattr("db_connector.sqlite_connection.BUSY_TIMEOUT_MS", 300)
+
+        started = time.perf_counter()
+        with pytest.raises(sqlite3.OperationalError) as raised:
+            await run_db(lambda c: None, db_path=db_path)
+        elapsed = time.perf_counter() - started
+
+        assert raised.value.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+        assert 0.25 <= elapsed < 3, f"retry not bounded by the budget: {elapsed:.2f}s"
+
+
 class TestTransactions:
     """run_db owns BEGIN/COMMIT; fn never commits."""
 
@@ -331,7 +407,7 @@ class TestPosixPermissions:
 
     async def test_wal_sidecars_are_private(self, fake_home, permissive_umask):
         """Sidecars take the main file's mode, which _run sets to 0o600 before
-        the first transaction; no sidecar chmod exists."""
+        any statement runs; no sidecar chmod exists."""
         db_file = fake_home / ".nlm" / "data" / "nlm.sqlite3"
 
         def _modes_inside_fn(c):
@@ -342,4 +418,30 @@ class TestPosixPermissions:
             }
 
         modes = await run_db(_modes_inside_fn, write=True)
+        assert modes == {"-wal": 0o600, "-shm": 0o600}
+
+    async def test_sidecars_private_when_another_connection_switched_to_wal_first(
+        self, tmp_path, permissive_umask
+    ):
+        """If another connection switched a new file to WAL without chmodding it,
+        this connection's WAL pragma is the first read of an already-WAL file, and
+        that read is what creates the sidecars. They must come out 0o600 anyway."""
+        db_file = tmp_path / "x.sqlite3"
+        other = sqlite3.connect(db_file, isolation_level=None)
+        try:
+            other.execute("PRAGMA journal_mode = WAL").fetchone()
+        finally:
+            other.close()
+        # Precondition: without it a missing chmod would not show up in the modes.
+        assert stat.S_IMODE(db_file.stat().st_mode) == 0o644
+
+        def _modes_inside_fn(c):
+            # Read inside fn: once run_db's connection closes it is the last one
+            # with the WAL open, and SQLite deletes both sidecars.
+            return {
+                suffix: stat.S_IMODE(db_file.with_name(db_file.name + suffix).stat().st_mode)
+                for suffix in ("-wal", "-shm")
+            }
+
+        modes = await run_db(_modes_inside_fn, db_path=db_file)
         assert modes == {"-wal": 0o600, "-shm": 0o600}

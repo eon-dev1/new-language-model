@@ -277,6 +277,20 @@ class TestUniqueConstraints:
         with pytest.raises(sqlite3.IntegrityError):
             await run_db(lambda c: _insert(c, "v2"), write=True)
 
+    async def test_dictionary_without_name_is_accepted(self):
+        # The MCP upsert tool creates a dictionary with only language_code,
+        # entries, entry_count and created_at; a live dictionary has no name.
+        await run_db(init_schema, write=True)
+
+        def _insert(conn):
+            conn.execute(
+                """INSERT INTO dictionaries (id, language_code, created_at)
+                   VALUES ('d1', 'tok_pisin', 't')"""
+            )
+            return conn.execute("SELECT dictionary_name FROM dictionaries").fetchone()[0]
+
+        assert await run_db(_insert, write=True) is None
+
     async def test_entries_dictionary_id_word_unique(self):
         await run_db(init_schema, write=True)
 

@@ -19,6 +19,7 @@ import functools
 import logging
 import os
 import sqlite3
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -42,6 +43,32 @@ def _warn_wal_unavailable(db_path: Path, mode: str) -> None:
         db_path,
         mode,
     )
+
+
+def _enable_wal(conn: sqlite3.Connection) -> str:
+    """
+    Switch ``conn``'s database to WAL and return the journal mode SQLite reports.
+
+    Retries on ``SQLITE_BUSY`` for up to ``BUSY_TIMEOUT_MS``, then re-raises the
+    original error. The retry is needed because the connect-time busy timeout is
+    not applied to this statement: while a brand-new file is still in
+    rollback-journal mode, two connections switching it at once (or one switching
+    while another holds a write lock) make one of them fail immediately with
+    ``database is locked`` instead of waiting. Once any connection has switched
+    the file, the pragma is a no-op and cannot fail this way.
+    """
+    deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000
+    delay = 0.005
+    while True:
+        try:
+            return conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+        except sqlite3.OperationalError as error:
+            # & 0xFF: python reports extended codes (e.g. SQLITE_BUSY_RECOVERY = 261).
+            # Match the code, not the message: "locked" would also catch SQLITE_LOCKED.
+            if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.1)
 
 
 def _run[T](db_path: Path, fn: Callable[[sqlite3.Connection], T], write: bool = False) -> T:
@@ -71,20 +98,26 @@ def _run[T](db_path: Path, fn: Callable[[sqlite3.Connection], T], write: bool = 
         timeout=BUSY_TIMEOUT_MS / 1000,
     )
     try:
+        if os.name == "posix":
+            # Before any statement runs, the WAL pragma included. SQLite creates the
+            # -wal/-shm sidecars with the main file's mode, at the first statement
+            # that reads an already-WAL file, so the main file must already be 0o600
+            # then for the sidecars to be too. (If another connection switched a new
+            # file to WAL first, this connection's pragma is that first read.)
+            # connect() has already created the file, empty, so there is nothing to
+            # protect yet and nothing for the sidecars to inherit.
+            db_path.chmod(0o600)
+
         # Both reissued every call: foreign_keys is connection-scoped and resets on
         # every new connection; journal_mode=WAL is file-scoped, so reissuing it
-        # past the first connection is a harmless no-op. Both must precede BEGIN:
-        # foreign_keys is a no-op inside a transaction and journal_mode can't
-        # change inside one.
-        journal_mode = conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+        # past the first connection is a harmless no-op, except while the file is
+        # being created, when it can fail with SQLITE_BUSY and is retried there.
+        # Both must precede BEGIN: foreign_keys is a no-op inside a transaction and
+        # journal_mode can't change inside one.
+        journal_mode = _enable_wal(conn)
         if journal_mode != "wal":
             _warn_wal_unavailable(db_path, journal_mode)
         conn.execute("PRAGMA foreign_keys = ON")
-
-        if os.name == "posix":
-            # Before the first transaction: SQLite creates the -wal/-shm sidecars
-            # with the main file's mode, so this also makes them 0o600.
-            db_path.chmod(0o600)
 
         if write:
             # Take the write lock before fn's first read, so read-then-write in
@@ -132,8 +165,11 @@ async def run_db[T](
 
     - ``write=False`` (default): read-only. The connection is set to
       ``query_only``, so any write raises ``OperationalError("attempt to write a
-      readonly database")``. A deferred ``BEGIN`` gives every statement in
-      ``fn`` the same consistent snapshot, and never waits on a writer.
+      readonly database")``. In WAL mode (the normal case) a deferred ``BEGIN``
+      gives every statement in ``fn`` the same consistent snapshot and never waits
+      on a writer. If WAL could not be enabled (see ``_warn_wal_unavailable``), a
+      writer's commit waits for open readers and can fail with ``database is
+      locked`` after ``BUSY_TIMEOUT_MS``.
     - ``write=True``: ``BEGIN IMMEDIATE`` takes the database write lock before
       ``fn`` runs (waiting up to ``BUSY_TIMEOUT_MS`` for another writer), so
       reads inside ``fn`` see the latest committed state and nothing else can
@@ -186,9 +222,14 @@ async def run_db[T](
       back and the ``OperationalError`` propagates.
     - ``fn`` issues ``BEGIN``: ``OperationalError("cannot start a transaction
       within a transaction")`` at that statement.
-    - The awaiting coroutine is cancelled: the worker thread keeps running and
-      still commits; the caller gets ``CancelledError`` and the result is
-      dropped.
+    - The awaiting coroutine is cancelled (for example by ``asyncio.wait_for``
+      timing out): the caller gets ``CancelledError``, never sees the result, and
+      cannot tell whether a write happened. If ``fn`` had already started it runs
+      to completion and commits; if the call was still queued behind busy worker
+      threads it is dropped and nothing is written.
+    - A new file opened by several connections at once is safe: the WAL switch
+      that can fail with ``database is locked`` while the file is being created is
+      retried for up to ``BUSY_TIMEOUT_MS``.
 
     ``db_path`` lets a caller target a non-default file (e.g. a scratch/stress
     database) without monkeypatching ``Path.home()``.
