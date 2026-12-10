@@ -1,8 +1,10 @@
 # NLM Bible Translation Platform
 
-A desktop application for managing Bible translation projects in low-resource languages. Built with Electron, React, FastAPI, and MongoDB, with AI-assisted translation via Openrouter or local LLMs.
+A desktop application for managing Bible translation projects in low-resource languages. 
 
-Translators work through a three-resource model per language: **Bible texts** (verse-by-verse with human verification), **Dictionary** (building a lexicon as you translate), and **Memories** (grammar notes, language observations, correction history). An integrated chat interface connects to Openrouter or a local LLM for context-aware translation assistance with tool use.
+Translators work through a three-resource model per language: **Bible texts** (verse-by-verse with human verification), **Dictionary** (building a lexicon as you translate), and **Memories** (grammar notes, language observations, correction history). An integrated chat interface connects a cloud provider, or local LLM for context-aware translation assistance with tool use.
+
+This system is in early development and will have breaking changes. It's advised not to rely on it for real-world data without exporting backups. 
 
 
 ## Prerequisites
@@ -233,15 +235,3 @@ The confusing part: the `npm start` command often succeeds from the VS Code inte
 
 Avoid the two fixes commonly suggested online: `--no-sandbox` disables Electron's renderer sandbox, and `kernel.apparmor_restrict_unprivileged_userns=0` disables a system-wide protection. Both trade away a working security boundary to avoid a one-line ownership fix.
 
-## Technology Stack
-
-| Component | Technology |
-|-----------|-----------|
-| Desktop | Electron 39 |
-| Frontend | React 18, TypeScript  |
-| Build | Vite (renderer), Webpack (main process) |
-| Backend | FastAPI, Uvicorn, Python 3.10+ |
-| Database | MongoDB (bundled binary, authentication enforced), Motor async driver |
-| AI | OpenRouter, local LLM via llama.cpp |
-| MCP | Model Context Protocol |
-| Tests | pytest (backend), Vitest (frontend) |
