@@ -43,10 +43,6 @@ DDL_STATEMENTS: list[str] = [
         language_code TEXT NOT NULL UNIQUE
             GENERATED ALWAYS AS (json_extract(data, '$.language_code')) STORED
     )""",
-    # english_text_lc / translated_text_lc are application-maintained lowercase
-    # copies of verse text. They cannot be GENERATED columns: SQLite's lower()
-    # is ASCII-only, which would miss diacritic-bearing target languages.
-    # Writers must populate both columns.
     """CREATE TABLE IF NOT EXISTS bible_texts (
         id TEXT PRIMARY KEY NOT NULL,
         language_code TEXT NOT NULL,
@@ -60,8 +56,6 @@ DDL_STATEMENTS: list[str] = [
         created_at TEXT NOT NULL,
         updated_at TEXT,
         footnotes TEXT,
-        english_text_lc TEXT,
-        translated_text_lc TEXT,
         UNIQUE (language_code, book_code, chapter, verse)
     )""",
     # No language_code index: the UNIQUE constraint's index already leads with it.
@@ -94,17 +88,16 @@ DDL_STATEMENTS: list[str] = [
         UNIQUE (book, chapter, verse)
     )""",
     "CREATE INDEX IF NOT EXISTS idx_base_structure_bible_book_order ON base_structure_bible(book_order)",
-    # Real columns, not a JSON blob: entry_count is incremented in SQL
-    # (`entry_count = entry_count + 1`), which only works on a real column.
     # categories and metadata are the only JSON TEXT columns on this table.
-    # dictionary_name is nullable: the MCP upsert tool creates a dictionary
-    # with only language_code, entries, entry_count and created_at, and no
-    # reader uses the name. A live dictionary (tok_pisin) was created that way.
+    # There is no stored entry count: COUNT(*) over entries gives it.
+    # dictionary_name is nullable because older versions of the MCP upsert
+    # tool created a dictionary with only language_code, entries and
+    # created_at, and some migrated dictionaries (tok_pisin) have no name.
+    # Every writer now creates the full row; no reader uses the name.
     """CREATE TABLE IF NOT EXISTS dictionaries (
         id TEXT PRIMARY KEY NOT NULL,
         language_code TEXT NOT NULL UNIQUE,
         dictionary_name TEXT,
-        entry_count INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         language_name TEXT,
         categories TEXT,
@@ -179,7 +172,8 @@ DDL_STATEMENTS: list[str] = [
         PRIMARY KEY (conversation_id, seq)
     )""",
     # Rebuilt from bible_texts, never looked up by a surrogate id. The natural
-    # unique pair is the primary key.
+    # unique pair is the primary key. Whether a word has a dictionary entry is
+    # not stored: readers compute it from entries, so it is never stale.
     """CREATE TABLE IF NOT EXISTS word_index (
         language_code TEXT NOT NULL,
         word TEXT NOT NULL,
@@ -188,12 +182,10 @@ DDL_STATEMENTS: list[str] = [
         chapter_count INTEGER NOT NULL,
         occurrences TEXT NOT NULL,
         first_seen TEXT NOT NULL,
-        in_dictionary INTEGER NOT NULL DEFAULT 0,
         last_rebuilt TEXT NOT NULL,
         PRIMARY KEY (language_code, word)
     )""",
     "CREATE INDEX IF NOT EXISTS idx_word_index_frequency_sort ON word_index(language_code, total_count DESC)",
-    "CREATE INDEX IF NOT EXISTS idx_word_index_dictionary_gap ON word_index(language_code, in_dictionary)",
     # Same rationale as word_index: rebuilt, not migrated; keyed by the
     # natural unique pair.
     """CREATE TABLE IF NOT EXISTS phrase_index (

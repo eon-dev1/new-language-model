@@ -1,206 +1,63 @@
 """
-Tests for the FastAPI lifespan's startup auth gate and schema-enforcement hook
-in main.py.
+Tests for the FastAPI lifespan in main.py, which creates the SQLite schema and
+seeds the required rows before the server binds. A failure there is fatal.
 
-The gate is two-sided and both sides are fatal:
-- The anonymous probe (verify_auth_enforced) proves mongod enforces auth.
-- The authenticated connect (get_mongodb_connector) proves OUR credential works.
-A credential that is absent/stale surfaces as OperationFailure 13/18 and must
-raise AuthEnforcementError carrying the migration guidance — not fall into the
-non-fatal schema-enforcement handler.
-
-Schema enforcement stays non-fatal: it logs and the app continues.
+An autouse fixture redirects run_db's default path to a tmp_path file, so these
+tests never touch the real ~/.nlm/data/.
 
 These tests call `main.lifespan(main.app)` directly rather than going through
 httpx's ASGITransport, since ASGITransport does not trigger the ASGI lifespan
 protocol without an explicit lifespan manager.
-
-verify_auth_enforced is stubbed by an autouse fixture so tests that aren't
-about the probe don't perform real I/O against the session mongod; tests that
-are about it re-patch it locally.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+import sqlite3
+from unittest.mock import patch
 
 import pytest
-from pymongo.errors import ConnectionFailure, OperationFailure, ServerSelectionTimeoutError
 
 import main
-from db_connector.auth_probe import AuthEnforcementError
+from db_connector import sqlite_connection
+from db_connector.sqlite_schema import REQUIRED_LANGUAGES
 
 
 @pytest.fixture(autouse=True)
-def _stub_auth_probe(monkeypatch):
-    # Default: the anonymous enforcement probe passes and does no real I/O.
-    # Tests that exercise the probe override this with patch.object.
-    monkeypatch.setattr(main, "verify_auth_enforced", MagicMock(return_value=None))
+def isolated_sqlite(tmp_path, monkeypatch):
+    # lifespan initializes the SQLite file at run_db's default path; redirect it
+    # so no test here creates or opens the real ~/.nlm/data/nlm.sqlite3. The
+    # .nlm/data layout matters: because this path equals the (patched) default,
+    # run_db chmods the two directories above the file to 0700, and this keeps
+    # both inside tmp_path. A plain patch rather than the sqlite_db fixture,
+    # which pre-builds the schema and so would hide whether lifespan created it.
+    db_path = tmp_path / ".nlm" / "data" / "nlm.sqlite3"
+    monkeypatch.setattr(sqlite_connection, "_default_db_path", lambda: db_path)
+    # Safety interlock: fail before anything can open the real file.
+    assert sqlite_connection._default_db_path() == db_path
+    return db_path
 
 
-class _FakeReport:
-    def summary(self):
-        return "=== fake schema enforcement report ==="
+@pytest.mark.asyncio
+async def test_database_initialized_on_startup(isolated_sqlite):
+    async with main.lifespan(main.app):
+        pass
+
+    # Reading the languages table proves the schema exists; the codes prove
+    # the required rows were seeded (init_schema alone leaves it empty).
+    conn = sqlite3.connect(isolated_sqlite)
+    try:
+        codes = {row[0] for row in conn.execute("SELECT language_code FROM languages")}
+    finally:
+        conn.close()
+    assert codes == {language["language_code"] for language in REQUIRED_LANGUAGES}
 
 
-class TestLifespanHappyPath:
-    @pytest.mark.asyncio
-    async def test_enforce_called_in_enforce_mode_and_summary_logged(self, caplog):
-        fake_db = MagicMock()
-        fake_report = _FakeReport()
+@pytest.mark.asyncio
+async def test_database_init_failure_escapes_lifespan():
+    def failing_initialize(conn):
+        raise sqlite3.OperationalError("disk I/O error")
 
-        with (
-            patch.object(main, "get_mongodb_connector", new=AsyncMock(return_value=fake_db)),
-            patch.object(main, "SchemaEnforcer") as MockEnforcer,
-        ):
-            MockEnforcer.return_value.enforce = AsyncMock(return_value=fake_report)
-
-            with caplog.at_level("INFO"):
-                async with main.lifespan(main.app):
-                    pass
-
-            MockEnforcer.assert_called_once_with(fake_db, dry_run=False)
-            MockEnforcer.return_value.enforce.assert_awaited_once()
-            assert any("fake schema enforcement report" in rec.message for rec in caplog.records)
-
-
-class TestAuthGateFatal:
-    """The two fatal sides of the gate (Verification Step 6)."""
-
-    @pytest.mark.asyncio
-    async def test_auth_not_enforced_escapes_lifespan(self):
-        # Enforcement side: mongod isn't enforcing auth → AuthEnforcementError.
-        with (
-            patch.object(
-                main,
-                "verify_auth_enforced",
-                new=MagicMock(side_effect=AuthEnforcementError("not enforcing")),
-            ),
-            patch.object(main, "get_mongodb_connector", new=AsyncMock()),
-        ):
-            with pytest.raises(AuthEnforcementError):
-                async with main.lifespan(main.app):
-                    pass
-
-    @pytest.mark.asyncio
-    async def test_stale_credential_escapes_with_migration_message(self):
-        # Credential side: probe passes (auth on), but our stored credential
-        # gets 13 → fatal, and the raised message is the migration guidance.
-        with patch.object(
-            main,
-            "get_mongodb_connector",
-            new=AsyncMock(side_effect=OperationFailure("unauthorized", 13)),
-        ):
-            with pytest.raises(AuthEnforcementError) as exc:
-                async with main.lifespan(main.app):
-                    pass
-
-            assert "python -m db_connector.setup_auth" in str(exc.value)
-
-    @pytest.mark.asyncio
-    async def test_unknown_operation_failure_is_fatal(self):
-        # Any other OperationFailure code is unexplained — fail closed. It is
-        # re-raised as-is, not wrapped, and is not AuthEnforcementError.
-        with patch.object(
-            main,
-            "get_mongodb_connector",
-            new=AsyncMock(side_effect=OperationFailure("weird", 999)),
-        ):
-            with pytest.raises(OperationFailure):
-                async with main.lifespan(main.app):
-                    pass
-
-    @pytest.mark.asyncio
-    async def test_probe_timeout_is_fatal(self):
-        # A timeout on either auth operation means the verdict is UNKNOWN,
-        # which must fail closed.
-        async def _fake_wait_for(coro, timeout):
-            if timeout == main.AUTH_BUDGET_S:
-                coro.close()
-                raise TimeoutError
-            return await coro
-
-        with patch.object(main.asyncio, "wait_for", new=_fake_wait_for):
-            with pytest.raises(AuthEnforcementError):
-                async with main.lifespan(main.app):
-                    pass
-
-
-class TestLifespanNonFatal:
-    @pytest.mark.asyncio
-    async def test_mongod_down_is_non_fatal(self, caplog):
-        # mongod being down is the one connector failure that stays non-fatal:
-        # connector stays None, schema enforcement is skipped, app still starts.
-        with (
-            patch.object(
-                main,
-                "get_mongodb_connector",
-                new=AsyncMock(side_effect=ServerSelectionTimeoutError("mongod down")),
-            ),
-            patch.object(main, "SchemaEnforcer") as MockEnforcer,
-        ):
-            async with main.lifespan(main.app):
-                pass  # must not raise
-
-            MockEnforcer.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_connection_failure_is_non_fatal(self):
-        with (
-            patch.object(
-                main,
-                "get_mongodb_connector",
-                new=AsyncMock(side_effect=ConnectionFailure("refused")),
-            ),
-            patch.object(main, "SchemaEnforcer") as MockEnforcer,
-        ):
-            async with main.lifespan(main.app):
-                pass  # must not raise
-
-            MockEnforcer.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_enforce_exception_is_caught_and_logged(self, caplog):
-        fake_db = MagicMock()
-
-        with (
-            patch.object(main, "get_mongodb_connector", new=AsyncMock(return_value=fake_db)),
-            patch.object(main, "SchemaEnforcer") as MockEnforcer,
-        ):
-            MockEnforcer.return_value.enforce = AsyncMock(side_effect=RuntimeError("boom"))
-
-            with caplog.at_level("ERROR"):
-                async with main.lifespan(main.app):
-                    pass
-
-            assert any(
-                "schema enforcement failed at startup (non-fatal)" in rec.message
-                for rec in caplog.records
-            )
-
-    @pytest.mark.asyncio
-    async def test_enforce_timeout_is_caught_and_logged(self, caplog):
-        # Narrowed to the enforcement call: the fake only fires on the
-        # ENFORCE_BUDGET_S wait_for, letting the two AUTH_BUDGET_S auth
-        # operations run normally. Exceeding the enforce budget is non-fatal.
-        fake_db = MagicMock()
-
-        async def _fake_wait_for(coro, timeout):
-            if timeout == main.ENFORCE_BUDGET_S:
-                coro.close()
-                raise TimeoutError
-            return await coro
-
-        with (
-            patch.object(main, "get_mongodb_connector", new=AsyncMock(return_value=fake_db)),
-            patch.object(main, "SchemaEnforcer") as MockEnforcer,
-            patch.object(main.asyncio, "wait_for", new=_fake_wait_for),
-        ):
-            MockEnforcer.return_value.enforce = AsyncMock(return_value=_FakeReport())
-
-            with caplog.at_level("ERROR"):
-                async with main.lifespan(main.app):
-                    pass
-
-            assert any(
-                "schema enforcement failed at startup (non-fatal)" in rec.message
-                for rec in caplog.records
-            )
+    with (
+        patch.object(main, "initialize_database", new=failing_initialize),
+        pytest.raises(sqlite3.OperationalError),
+    ):
+        async with main.lifespan(main.app):
+            pass

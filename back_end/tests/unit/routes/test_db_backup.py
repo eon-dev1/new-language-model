@@ -1,166 +1,98 @@
-"""
-Tests for db_backup.py — verify credentials don't leak to process listing,
-and that a failed mongodump doesn't echo its stderr back to the client.
-"""
+"""Tests for the database backup route, run against a real temporary SQLite file."""
 
 import contextlib
+import os
+import sqlite3
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
 
-
-def _mode_and_text(path: Path) -> tuple[int, str]:
-    """Permission bits and content of a file (sync, so async fakes can call it)."""
-    return path.stat().st_mode & 0o777, path.read_text()
+from routes import db_backup
 
 
-class TestBackupCredentialHandling:
-    """Verify mongodump receives credentials via config file, not CLI args."""
+def _output_dir_request(tmp_path: Path) -> tuple[Path, db_backup.BackupRequest]:
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    return output_dir, db_backup.BackupRequest(output_dir=str(output_dir))
 
-    @pytest.mark.asyncio
-    async def test_mongodump_cmd_has_no_uri_and_uses_config(self):
-        """--uri= must not appear in args; --config= must appear instead."""
-        captured_cmd = []
 
-        async def fake_subprocess(*cmd, **kwargs):
-            captured_cmd.extend(cmd)
-            proc = MagicMock()
-            proc.communicate = AsyncMock(return_value=(b"", b""))
-            proc.returncode = 0
-            proc.kill = MagicMock()
-            proc.wait = AsyncMock()
-            return proc
+def _names(directory: Path) -> list[str]:
+    return sorted(path.name for path in directory.iterdir())
 
-        mock_settings = MagicMock()
-        mock_settings.mongodb_connection_string = "mongodb://user:secret@host/db"
-        mock_settings.database_name = "nlm_db"
 
-        with (
-            patch("routes.db_backup.asyncio.create_subprocess_exec", side_effect=fake_subprocess),
-            patch("routes.db_backup._find_mongodump", return_value="/fake/mongodump"),
-            patch("routes.db_backup.resolve_writable_dir", return_value="/tmp/test_backup"),
-        ):
-            from routes.db_backup import BackupRequest, backup_database
+def _permission_bits(path: Path) -> int:
+    return path.stat().st_mode & 0o777
 
-            request = BackupRequest(output_dir="/tmp/test_backup")
-            await backup_database(request, settings=mock_settings)
 
-            # Key assertions: no --uri= leaked, --config= used instead
-            for arg in captured_cmd:
-                assert not str(arg).startswith("--uri="), f"Credentials leaked in CLI arg: {arg}"
+def _query_read_only(database: Path, sql: str) -> list[tuple]:
+    uri = f"{database.as_uri()}?mode=ro"
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+        return conn.execute(sql).fetchall()
 
-            config_args = [a for a in captured_cmd if str(a).startswith("--config=")]
-            assert len(config_args) == 1, f"Expected --config= flag, got args: {captured_cmd}"
 
-    @pytest.mark.asyncio
-    async def test_mongodump_failure_does_not_leak_stderr(self):
-        """A failed mongodump must not echo its stderr (db name, temp config path) to the client."""
-        stderr_sentinel = (
-            b"SENTINEL_STDERR: connecting to mongodb://user:secret@host/nlm_translator"
-        )
+async def test_row_still_in_the_wal_is_backed_up(sqlite_db, tmp_path):
+    _, request = _output_dir_request(tmp_path)
+    with contextlib.closing(sqlite3.connect(sqlite_db)) as holder:
+        # The query makes this connection a real user of the WAL. Without it the
+        # writer's close checkpoints the row into the main file, and a raw file
+        # copy would pass this test.
+        holder.execute("SELECT count(*) FROM languages").fetchall()
+        with contextlib.closing(sqlite3.connect(sqlite_db)) as writer:
+            writer.execute("CREATE TABLE marker (value)")
+            writer.execute("INSERT INTO marker VALUES (1)")
+            writer.commit()
 
-        async def fake_subprocess(*cmd, **kwargs):
-            proc = MagicMock()
-            proc.communicate = AsyncMock(return_value=(b"", stderr_sentinel))
-            proc.returncode = 1
-            proc.kill = MagicMock()
-            proc.wait = AsyncMock()
-            return proc
+        response = await db_backup.backup_database(request)
 
-        mock_settings = MagicMock()
-        mock_settings.mongodb_connection_string = "mongodb://user:secret@host/db"
-        mock_settings.database_name = "nlm_db"
+    backup_file = Path(response.backup_dir) / "nlm.sqlite3"
+    assert _query_read_only(backup_file, "SELECT value FROM marker") == [(1,)]
 
-        with (
-            patch("routes.db_backup.asyncio.create_subprocess_exec", side_effect=fake_subprocess),
-            patch("routes.db_backup._find_mongodump", return_value="/fake/mongodump"),
-            patch("routes.db_backup.resolve_writable_dir", return_value="/tmp/test_backup"),
-            patch("routes.db_backup.shutil.rmtree"),
-        ):
-            from routes.db_backup import BackupRequest, backup_database
 
-            request = BackupRequest(output_dir="/tmp/test_backup")
-            with pytest.raises(HTTPException) as exc_info:
-                await backup_database(request, settings=mock_settings)
+async def test_backup_is_one_private_self_contained_file(sqlite_db, tmp_path):
+    _, request = _output_dir_request(tmp_path)
+    # A permissive umask, so the permissions asserted below come from the code.
+    previous_umask = os.umask(0)
+    try:
+        response = await db_backup.backup_database(request)
+    finally:
+        os.umask(previous_umask)
 
-            assert "SENTINEL_STDERR" not in exc_info.value.detail
-            assert exc_info.value.detail == "Backup failed"
+    backup_dir = Path(response.backup_dir)
+    _query_read_only(backup_dir / "nlm.sqlite3", "SELECT count(*) FROM languages")
+    # A file left in WAL mode would have gained -wal and -shm files from that read.
+    assert _names(backup_dir) == ["nlm.sqlite3"]
+    if sys.platform != "win32":
+        assert _permission_bits(backup_dir / "nlm.sqlite3") == 0o600
+        assert _permission_bits(backup_dir) == 0o700
 
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("returncode", [0, 1])
-    async def test_credentials_file_is_private_while_used_and_deleted_after(self, returncode):
-        """The temp --config file holds the URI: owner-read-only while mongodump runs, removed after."""
-        seen = {}
 
-        async def fake_subprocess(*cmd, **kwargs):
-            config_arg = next(a for a in cmd if str(a).startswith("--config="))
-            config_path = Path(config_arg.removeprefix("--config="))
-            seen["path"] = config_path
-            seen["mode"], seen["content"] = _mode_and_text(config_path)
-            proc = MagicMock()
-            proc.communicate = AsyncMock(return_value=(b"", b""))
-            proc.returncode = returncode
-            proc.kill = MagicMock()
-            proc.wait = AsyncMock()
-            return proc
+async def test_failed_copy_leaves_nothing(sqlite_db, tmp_path, monkeypatch):
+    output_dir, request = _output_dir_request(tmp_path)
+    target_names = []
 
-        # No userinfo needed: the test only checks that this exact URI is what lands in the file.
-        uri = "mongodb://example.invalid/nlm_db"
-        mock_settings = MagicMock()
-        mock_settings.mongodb_connection_string = uri
-        mock_settings.database_name = "nlm_db"
+    def fail_partway(source, target):
+        target_names.append(target.name)
+        target.write_bytes(b"incomplete")
+        raise sqlite3.OperationalError("SENTINEL")
 
-        with (
-            patch("routes.db_backup.asyncio.create_subprocess_exec", side_effect=fake_subprocess),
-            patch("routes.db_backup._find_mongodump", return_value="/fake/mongodump"),
-            patch("routes.db_backup.resolve_writable_dir", return_value="/tmp/test_backup"),
-            patch("routes.db_backup.shutil.rmtree"),
-        ):
-            from routes.db_backup import BackupRequest, backup_database
+    monkeypatch.setattr(db_backup, "_copy_database", fail_partway)
 
-            request = BackupRequest(output_dir="/tmp/test_backup")
-            # returncode 1 raises "Backup failed"; cleanup must still have happened.
-            with contextlib.suppress(HTTPException):
-                await backup_database(request, settings=mock_settings)
+    with pytest.raises(HTTPException) as error:
+        await db_backup.backup_database(request)
 
-        assert uri in seen["content"]
-        if sys.platform != "win32":
-            assert seen["mode"] == 0o400
-        assert not seen["path"].exists()
+    # An unfinished copy must never carry the final name: a killed process skips
+    # the cleanup.
+    assert target_names[0].endswith(".partial")
+    assert _names(output_dir) == []
+    assert error.value.detail == "Backup failed"
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="the chmod step is skipped on Windows")
-    @pytest.mark.asyncio
-    async def test_credentials_file_deleted_when_chmod_fails(self):
-        """Anything failing after the temp config file is written must still delete it."""
-        created = []
 
-        def failing_chmod(path, mode, **kwargs):
-            created.append(path)
-            raise OSError("chmod failed")
+async def test_missing_output_dir_is_400(sqlite_db, tmp_path):
+    request = db_backup.BackupRequest(output_dir=str(tmp_path / "absent"))
 
-        mock_settings = MagicMock()
-        mock_settings.mongodb_connection_string = "mongodb://example.invalid/nlm_db"
-        mock_settings.database_name = "nlm_db"
+    with pytest.raises(HTTPException) as error:
+        await db_backup.backup_database(request)
 
-        with (
-            patch.object(Path, "chmod", autospec=True, side_effect=failing_chmod),
-            patch("routes.db_backup.asyncio.create_subprocess_exec") as spawn,
-            patch("routes.db_backup._find_mongodump", return_value="/fake/mongodump"),
-            patch("routes.db_backup.resolve_writable_dir", return_value="/tmp/test_backup"),
-        ):
-            from routes.db_backup import BackupRequest, backup_database
-
-            request = BackupRequest(output_dir="/tmp/test_backup")
-            try:
-                with pytest.raises(HTTPException):
-                    await backup_database(request, settings=mock_settings)
-
-                assert len(created) == 1
-                assert not created[0].exists()
-                spawn.assert_not_called()
-            finally:
-                for leaked in created:
-                    leaked.unlink(missing_ok=True)  # don't leave it behind if the assert failed
+    assert error.value.status_code == 400

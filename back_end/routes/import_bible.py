@@ -2,27 +2,28 @@
 """
 USFM Bible import endpoint.
 
-Imports USFM Bible files from a directory into MongoDB.
+Imports USFM Bible files from a directory into the database.
 """
 
 import asyncio
+import json
 import logging
-from datetime import UTC, datetime
+import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from constants import Collection
-from db_connector.connection import MongoDBConnector
+from db_connector.sqlite_connection import run_db
+from shared.storage_conventions import utc_now_iso
 from utils.phrase_index.builder import build_phrase_index
 from utils.usfm_parser.usfm_importer import (
-    import_usfm_directory_to_mongodb,
+    import_usfm_directory,
     sync_bible_books_from_texts,
 )
 from utils.word_index.builder import build_word_index
 
-from .dependencies import api_error, get_db
+from .dependencies import api_error
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -46,9 +47,9 @@ class ImportBibleResponse(BaseModel):
 
 
 @router.post("/import-bible", response_model=ImportBibleResponse)
-async def import_bible(request: ImportBibleRequest, db: MongoDBConnector = Depends(get_db)):
+async def import_bible(request: ImportBibleRequest):
     """
-    Import USFM Bible files from a directory into MongoDB.
+    Import USFM Bible files from a directory into the database.
 
     Auto-detects USFM file extensions (*.usfm, *.SFM, etc.)
     Handles both fresh imports and re-imports (upsert behavior).
@@ -68,7 +69,7 @@ async def import_bible(request: ImportBibleRequest, db: MongoDBConnector = Depen
     logger.info(f"Starting Bible import for {request.language_name} from {dirpath}")
 
     try:
-        result = await import_usfm_directory_to_mongodb(
+        result = await import_usfm_directory(
             dirpath=dirpath,
             language_code=request.language_code,
             language_name=request.language_name,
@@ -93,27 +94,20 @@ async def import_bible(request: ImportBibleRequest, db: MongoDBConnector = Depen
                 f"Imported {result.verses_imported} verses from {result.books_processed} books"
             )
 
-        # Ensure language document exists in languages collection
-        database = db.get_database()
-        languages_collection = database[Collection.LANGUAGES]
-        bible_texts = database[Collection.BIBLE_TEXTS]
-        existing_language = await languages_collection.find_one(
-            {"language_code": request.language_code}
-        )
-
+        # Ensure the language document exists and carries the new counts
         total_verses = result.verses_imported + result.verses_updated
+        now = utc_now_iso()
 
-        # Count human-verified verses after import
-        verses_verified = await bible_texts.count_documents(
-            {"language_code": request.language_code, "human_verified": True}
-        )
-
-        if not existing_language:
+        def save_language(conn) -> None:
+            verses_verified = conn.execute(
+                "SELECT COUNT(*) FROM bible_texts WHERE language_code = ? AND human_verified = 1",
+                (request.language_code,),
+            ).fetchone()[0]
             language_doc = {
                 "language_name": request.language_name,
                 "language_code": request.language_code,
                 "is_base_language": False,
-                "created_at": datetime.now(UTC),
+                "created_at": now,
                 "status": "active",
                 "bible_books_count": result.books_processed,
                 "total_verses": total_verses,
@@ -122,7 +116,7 @@ async def import_bible(request: ImportBibleRequest, db: MongoDBConnector = Depen
                     "books_completed": 0,
                     "verses_translated": total_verses,
                     "verses_verified": verses_verified,
-                    "last_updated": datetime.now(UTC),
+                    "last_updated": now,
                 },
                 "metadata": {
                     "creator": "import_usfm_endpoint",
@@ -130,26 +124,31 @@ async def import_bible(request: ImportBibleRequest, db: MongoDBConnector = Depen
                     "description": "Imported from USFM files",
                 },
             }
-            await languages_collection.insert_one(language_doc)
-            logger.info(f"Created language document for {request.language_name}")
-        else:
-            await languages_collection.update_one(
-                {"language_code": request.language_code},
-                {
-                    "$set": {
-                        "updated_at": datetime.now(UTC),
-                        "translation_stats.verses_translated": total_verses,
-                        "translation_stats.books_started": result.books_processed,
-                        "translation_stats.verses_verified": verses_verified,
-                        "translation_stats.last_updated": datetime.now(UTC),
-                    }
-                },
+            conn.execute(
+                "INSERT INTO languages (id, data) VALUES (?, ?) "
+                "ON CONFLICT (language_code) DO UPDATE SET data = json_set(data, "
+                "'$.updated_at', ?, "
+                "'$.translation_stats.verses_translated', ?, "
+                "'$.translation_stats.books_started', ?, "
+                "'$.translation_stats.verses_verified', ?, "
+                "'$.translation_stats.last_updated', ?)",
+                (
+                    str(uuid.uuid4()),
+                    json.dumps(language_doc),
+                    now,
+                    total_verses,
+                    result.books_processed,
+                    verses_verified,
+                    now,
+                ),
             )
-            logger.info(f"Updated language document for {request.language_name}")
+
+        await run_db(save_language, write=True)
+        logger.info(f"Saved language document for {request.language_name}")
 
         # Rebuild word index after import
         try:
-            idx = await build_word_index(db, request.language_code)
+            idx = await build_word_index(request.language_code)
             logger.info(
                 f"Word index rebuilt: {idx['words_indexed']} words in {idx['duration_ms']}ms"
             )
@@ -161,7 +160,7 @@ async def import_bible(request: ImportBibleRequest, db: MongoDBConnector = Depen
         # human_verified=False everywhere, this emits an empty index — which
         # is the correct behavior.
         try:
-            pidx = await build_phrase_index(db, request.language_code)
+            pidx = await build_phrase_index(request.language_code)
             logger.info(
                 f"Phrase index rebuilt: {pidx['phrases_emitted']} phrases in {pidx['duration_ms']}ms"
             )
@@ -170,7 +169,7 @@ async def import_bible(request: ImportBibleRequest, db: MongoDBConnector = Depen
 
         # Sync bible_books metadata from imported bible_texts
         try:
-            synced = await sync_bible_books_from_texts(request.language_code, db)
+            synced = await sync_bible_books_from_texts(request.language_code)
             logger.info(f"bible_books sync: {synced} books")
         except Exception as sync_err:
             logger.warning(f"bible_books sync failed (non-fatal): {sync_err}")

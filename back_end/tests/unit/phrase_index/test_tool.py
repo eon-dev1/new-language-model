@@ -1,31 +1,49 @@
 """
 Tests for mcp_server/tools/phrase_index.py — get_phrase_context.
 
+Each test seeds its own SQLite file (``sqlite_db``); the tool reads it through
+``run_db``'s default path.
+
 Run with: pytest tests/unit/phrase_index/test_tool.py -v
 """
 
-from datetime import UTC, datetime
+import time
 
 import pytest
 
+from db_connector import sqlite_connection
+from mcp_server.tools import phrase_index as phrase_tool_mod
 from mcp_server.tools.phrase_index import (
     MAX_LANGUAGE_CODE_LEN,
     MAX_TEXT_CHARS,
     MAX_UNIQUE_4GRAMS,
     get_phrase_context,
 )
+from tests.helpers import seed_sqlite_bible_texts, seed_sqlite_languages, seed_sqlite_phrase_index
 
-from .conftest import MockDB
+
+@pytest.fixture(autouse=True)
+def _empty_sqlite(sqlite_db):
+    """Give every test an empty SQLite file; ``_seed_languages`` fills its languages."""
 
 
-def _seed_languages(db):
-    db.seed(
-        "languages",
+def _db_path():
+    return sqlite_connection._default_db_path()
+
+
+def _seed_languages():
+    seed_sqlite_languages(
+        _db_path(),
         [
             {"language_code": "english", "language_name": "English", "is_base_language": True},
             {"language_code": "bughotu", "language_name": "Bughotu", "is_base_language": False},
         ],
     )
+
+
+def _seed(collection, documents):
+    seeders = {"phrase_index": seed_sqlite_phrase_index, "bible_texts": seed_sqlite_bible_texts}
+    seeders[collection](_db_path(), documents)
 
 
 def _phrase_doc(lang, phrase, df, min_word_df, locations):
@@ -36,14 +54,13 @@ def _phrase_doc(lang, phrase, df, min_word_df, locations):
         "df": df,
         "min_word_df": min_word_df,
         "locations": locations,
-        "last_rebuilt": datetime.now(UTC),
     }
 
 
-def _bt(lang, book, chapter, verse, text, *, verified=None, base=False):
+def _bt(lang, book_code, chapter, verse, text, *, verified=None, base=False):
     d = {
         "language_code": lang,
-        "book_code": book,
+        "book_code": book_code,
         "chapter": chapter,
         "verse": verse,
     }
@@ -62,9 +79,8 @@ async def test_cross_lingual_mode_returns_verified_target_text():
     Cross-lingual: pass English text with location_text_language=bughotu,
     receive English phrases with only verified Bughotu text at locations.
     """
-    db = MockDB()
-    _seed_languages(db)
-    db.seed(
+    _seed_languages()
+    _seed(
         "phrase_index",
         [
             _phrase_doc(
@@ -80,7 +96,7 @@ async def test_cross_lingual_mode_returns_verified_target_text():
             ),
         ],
     )
-    db.seed(
+    _seed(
         "bible_texts",
         [
             _bt("bughotu", "exodus", 27, 21, "buq-tent-meeting-1", verified=True),
@@ -91,7 +107,6 @@ async def test_cross_lingual_mode_returns_verified_target_text():
     )
 
     result = await get_phrase_context(
-        db,
         language_code="english",
         text="the tent of meeting was set up in the wilderness",
         location_text_language="bughotu",
@@ -114,10 +129,9 @@ async def test_intra_target_mode_default_location_language():
     Intra-target: language_code=bughotu, default location_text_language →
     returns target phrases with verified target text.
     """
-    db = MockDB()
-    _seed_languages(db)
+    _seed_languages()
     # A Bughotu 4-gram present in the draft AND indexed in Bughotu phrase_index.
-    db.seed(
+    _seed(
         "phrase_index",
         [
             _phrase_doc(
@@ -131,7 +145,7 @@ async def test_intra_target_mode_default_location_language():
             ),
         ],
     )
-    db.seed(
+    _seed(
         "bible_texts",
         [
             _bt("bughotu", "exodus", 27, 21, "buq-verified-text", verified=True),
@@ -139,7 +153,6 @@ async def test_intra_target_mode_default_location_language():
     )
 
     result = await get_phrase_context(
-        db,
         language_code="bughotu",
         text="na tent na meeting extra tokens",
     )
@@ -153,9 +166,8 @@ async def test_self_reference_excluded():
     """
     (book_code, chapter, verse) tuple is excluded from returned locations.
     """
-    db = MockDB()
-    _seed_languages(db)
-    db.seed(
+    _seed_languages()
+    _seed(
         "phrase_index",
         [
             _phrase_doc(
@@ -170,7 +182,7 @@ async def test_self_reference_excluded():
             ),
         ],
     )
-    db.seed(
+    _seed(
         "bible_texts",
         [
             _bt("english", "leviticus", 1, 1, "self-ref-text", base=True),
@@ -179,7 +191,6 @@ async def test_self_reference_excluded():
     )
 
     result = await get_phrase_context(
-        db,
         language_code="english",
         text="a b c d filler",
         book_code="leviticus",
@@ -195,10 +206,8 @@ async def test_self_reference_excluded():
 @pytest.mark.asyncio
 async def test_partial_self_ref_raises_tool_error():
     """Partial self-ref (book_code without chapter) is rejected."""
-    db = MockDB()
-    _seed_languages(db)
+    _seed_languages()
     result = await get_phrase_context(
-        db,
         language_code="english",
         text="a b c d",
         book_code="leviticus",  # chapter/verse missing
@@ -213,9 +222,8 @@ async def test_uppercase_language_code_normalized():
     Uppercase language_code returns the same result as lowercase — normalizes
     after validate_language.
     """
-    db = MockDB()
-    _seed_languages(db)
-    db.seed(
+    _seed_languages()
+    _seed(
         "phrase_index",
         [
             _phrase_doc(
@@ -229,15 +237,15 @@ async def test_uppercase_language_code_normalized():
             ),
         ],
     )
-    db.seed(
+    _seed(
         "bible_texts",
         [
             _bt("bughotu", "genesis", 1, 1, "buq-text", verified=True),
         ],
     )
 
-    upper = await get_phrase_context(db, "Bughotu", "na na na na extra")
-    lower = await get_phrase_context(db, "bughotu", "na na na na extra")
+    upper = await get_phrase_context("Bughotu", "na na na na extra")
+    lower = await get_phrase_context("bughotu", "na na na na extra")
     assert upper == lower
     assert upper["phrase_language"] == "bughotu"
 
@@ -247,9 +255,8 @@ async def test_unverified_included_for_base_language():
     """
     location_text_language=english (base): no human_verified filter.
     """
-    db = MockDB()
-    _seed_languages(db)
-    db.seed(
+    _seed_languages()
+    _seed(
         "phrase_index",
         [
             _phrase_doc(
@@ -263,24 +270,23 @@ async def test_unverified_included_for_base_language():
             ),
         ],
     )
-    # English base — no human_verified field.
-    db.seed(
+    # English base rows hold human_verified = 0; the base path must not filter.
+    _seed(
         "bible_texts",
         [
             _bt("english", "genesis", 1, 1, "english-text", base=True),
         ],
     )
 
-    result = await get_phrase_context(db, "english", "a b c d filler")
+    result = await get_phrase_context("english", "a b c d filler")
     assert result["phrases"][0]["locations"][0]["text"] == "english-text"
 
 
 @pytest.mark.asyncio
 async def test_min_word_df_max_filter_honored():
     """Phrases above min_word_df_max are filtered out."""
-    db = MockDB()
-    _seed_languages(db)
-    db.seed(
+    _seed_languages()
+    _seed(
         "phrase_index",
         [
             _phrase_doc(
@@ -303,7 +309,7 @@ async def test_min_word_df_max_filter_honored():
             ),
         ],
     )
-    db.seed(
+    _seed(
         "bible_texts",
         [
             _bt("english", "genesis", 1, 1, "kept", base=True),
@@ -312,7 +318,6 @@ async def test_min_word_df_max_filter_honored():
     )
 
     result = await get_phrase_context(
-        db,
         "english",
         "a b c d e f g h filler",
         min_word_df_max=200,
@@ -325,9 +330,8 @@ async def test_min_word_df_max_filter_honored():
 @pytest.mark.asyncio
 async def test_max_locations_per_phrase_cap_honored():
     """Locations are trimmed to max_locations_per_phrase."""
-    db = MockDB()
-    _seed_languages(db)
-    db.seed(
+    _seed_languages()
+    _seed(
         "phrase_index",
         [
             _phrase_doc(
@@ -339,13 +343,12 @@ async def test_max_locations_per_phrase_cap_honored():
             ),
         ],
     )
-    db.seed(
+    _seed(
         "bible_texts",
         [_bt("english", "genesis", 1, i, f"text-{i}", base=True) for i in range(1, 6)],
     )
 
     result = await get_phrase_context(
-        db,
         "english",
         "a b c d filler",
         max_locations_per_phrase=2,
@@ -356,9 +359,8 @@ async def test_max_locations_per_phrase_cap_honored():
 @pytest.mark.asyncio
 async def test_phrase_ordering_by_min_word_df_asc_then_df_desc():
     """Ordered by min_word_df ascending, df descending as tie-break."""
-    db = MockDB()
-    _seed_languages(db)
-    db.seed(
+    _seed_languages()
+    _seed(
         "phrase_index",
         [
             _phrase_doc(
@@ -384,12 +386,9 @@ async def test_phrase_ordering_by_min_word_df_asc_then_df_desc():
             ),
         ],
     )
-    db.seed(
-        "bible_texts", [_bt("english", "genesis", 1, i, f"t{i}", base=True) for i in range(1, 4)]
-    )
+    _seed("bible_texts", [_bt("english", "genesis", 1, i, f"t{i}", base=True) for i in range(1, 4)])
 
     result = await get_phrase_context(
-        db,
         "english",
         "p1 x x x p2 y y y p3 z z z filler",
     )
@@ -404,9 +403,8 @@ async def test_empty_locations_phrase_dropped():
     Recurring phrase with zero verified renderings in location_text_language
     is DROPPED from the result — never returned with empty locations.
     """
-    db = MockDB()
-    _seed_languages(db)
-    db.seed(
+    _seed_languages()
+    _seed(
         "phrase_index",
         [
             _phrase_doc(
@@ -420,7 +418,7 @@ async def test_empty_locations_phrase_dropped():
             ),
         ],
     )
-    db.seed(
+    _seed(
         "bible_texts",
         [
             # Only unverified target text exists → verified-only filter drops it.
@@ -429,7 +427,6 @@ async def test_empty_locations_phrase_dropped():
     )
 
     result = await get_phrase_context(
-        db,
         "english",
         "a b c d filler",
         location_text_language="bughotu",
@@ -440,32 +437,32 @@ async def test_empty_locations_phrase_dropped():
 @pytest.mark.asyncio
 async def test_empty_text_returns_empty_phrases_no_error():
     """Empty/short text → phrases: [], no error."""
-    db = MockDB()
-    _seed_languages(db)
-    result = await get_phrase_context(db, "english", "")
+    _seed_languages()
+    result = await get_phrase_context("english", "")
     assert result["phrases"] == []
     assert "error" not in result
 
 
 @pytest.mark.asyncio
-async def test_text_exceeding_max_chars_raises():
-    """Text over MAX_TEXT_CHARS → ToolError; no Mongo round-trip."""
-    db = MockDB()
-    _seed_languages(db)
+async def test_text_exceeding_max_chars_raises(monkeypatch):
+    """Text over MAX_TEXT_CHARS → ToolError, before any database lookup."""
+    _seed_languages()
+
+    async def refuse_lookup(*args, **kwargs):
+        raise AssertionError("phrase lookup ran for over-long text")
+
+    monkeypatch.setattr(phrase_tool_mod, "run_db", refuse_lookup)
     huge = "x " * ((MAX_TEXT_CHARS // 2) + 100)  # comfortably over
     assert len(huge) > MAX_TEXT_CHARS
-    result = await get_phrase_context(db, "english", huge)
+    result = await get_phrase_context("english", huge)
     assert "error" in result
     assert result["error"]["code"] == "invalid_input"
-    # Confirm no phrase_index lookup happened.
-    assert "phrase_index" not in db.collections
 
 
 @pytest.mark.asyncio
 async def test_unique_4gram_count_exceeds_max_raises():
     """Unique 4-gram count over MAX_UNIQUE_4GRAMS → ToolError."""
-    db = MockDB()
-    _seed_languages(db)
+    _seed_languages()
     # Build a text with distinct tokens so each 4-gram is unique.
     # For >MAX_UNIQUE_4GRAMS unique 4-grams, need >MAX_UNIQUE_4GRAMS + 3 tokens.
     n_tokens = MAX_UNIQUE_4GRAMS + 10
@@ -474,7 +471,7 @@ async def test_unique_4gram_count_exceeds_max_raises():
     # But cap by MAX_TEXT_CHARS.
     if len(text) > MAX_TEXT_CHARS:
         pytest.skip("Cannot construct case within MAX_TEXT_CHARS")
-    result = await get_phrase_context(db, "english", text)
+    result = await get_phrase_context("english", text)
     assert "error" in result
     assert result["error"]["code"] == "invalid_input"
 
@@ -482,9 +479,96 @@ async def test_unique_4gram_count_exceeds_max_raises():
 @pytest.mark.asyncio
 async def test_over_long_language_code_raises():
     """language_code longer than MAX_LANGUAGE_CODE_LEN → ToolError."""
-    db = MockDB()
-    _seed_languages(db)
+    _seed_languages()
     long_code = "x" * (MAX_LANGUAGE_CODE_LEN + 1)
-    result = await get_phrase_context(db, long_code, "a b c d filler")
+    result = await get_phrase_context(long_code, "a b c d filler")
     assert "error" in result
     assert result["error"]["code"] == "invalid_input"
+
+
+@pytest.mark.asyncio
+async def test_text_from_another_language_never_returned():
+    """
+    Location text comes only from location_text_language: a verified verse at
+    the same reference in another language is not used.
+    """
+    _seed_languages()
+    _seed(
+        "phrase_index",
+        [
+            _phrase_doc(
+                "bughotu",
+                "na tent na meeting",
+                df=2,
+                min_word_df=30,
+                locations=[
+                    {"book_code": "exodus", "chapter": 27, "verse": 21},
+                    {"book_code": "exodus", "chapter": 27, "verse": 22},
+                ],
+            ),
+        ],
+    )
+    _seed(
+        "bible_texts",
+        [
+            _bt("bughotu", "exodus", 27, 21, "bughotu-text", verified=True),
+            _bt("kope", "exodus", 27, 21, "kope-text-21", verified=True),
+            _bt("kope", "exodus", 27, 22, "kope-text-22", verified=True),
+        ],
+    )
+
+    result = await get_phrase_context("bughotu", "na tent na meeting")
+
+    locations = result["phrases"][0]["locations"]
+    assert [(loc["verse"], loc["text"]) for loc in locations] == [(21, "bughotu-text")]
+
+
+@pytest.mark.asyncio
+async def test_large_candidate_set_is_fast():
+    """
+    12,000 candidate references (400 phrases x 30 locations, every one a
+    distinct verse) in one text lookup. That is more references than three
+    bound parameters each would allow (32,766 / 3 = 10,922), and the lookup
+    must stay an index probe per reference: the scan-shaped query takes over
+    30 seconds at this size, the probe a few milliseconds, so the bound does
+    not depend on machine speed. Elapsed time is measured after the call
+    returns, because a started database thread cannot be cancelled.
+    """
+    phrase_count, locations_per_phrase = 400, 30
+    reference_count = phrase_count * locations_per_phrase
+    assert reference_count > 32_766 // 3
+
+    def ref(index):
+        return {"book_code": "genesis", "chapter": index // 100 + 1, "verse": index % 100 + 1}
+
+    _seed_languages()
+    phrases = [f"a{i} b{i} c{i} d{i}" for i in range(phrase_count)]
+    _seed(
+        "phrase_index",
+        [
+            _phrase_doc(
+                "bughotu",
+                phrase,
+                df=locations_per_phrase,
+                min_word_df=locations_per_phrase,
+                locations=[ref(i * locations_per_phrase + j) for j in range(locations_per_phrase)],
+            )
+            for i, phrase in enumerate(phrases)
+        ],
+    )
+    _seed(
+        "bible_texts",
+        [
+            _bt("bughotu", **ref(index), text=f"verse-{index}", verified=True)
+            for index in range(reference_count)
+        ],
+    )
+
+    started = time.monotonic()
+    result = await get_phrase_context("bughotu", " ".join(phrases))
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 5, f"text lookup took {elapsed:.1f}s"
+    assert len(result["phrases"]) == phrase_count
+    first = next(p for p in result["phrases"] if p["phrase"] == "a0 b0 c0 d0")
+    assert [loc["text"] for loc in first["locations"]] == [f"verse-{j}" for j in range(10)]

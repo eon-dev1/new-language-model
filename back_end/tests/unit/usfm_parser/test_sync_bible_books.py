@@ -1,176 +1,186 @@
 """
-Tests for sync_bible_books_from_texts's canonical output shape.
+Tests for sync_bible_books_from_texts.
 
-Asserts emitted bible_books docs have `chapters == [{chapter, verse_count}, ...]`
-sorted by chapter, with no `chapter_number` key and no embedded `verses` array.
-
-MockDB gap: the shared phrase_index/conftest.py MockDB has no `aggregate` or
-`update_one` support, so this module builds a minimal per-test mock instead of
-lifting the shared MockDB up.
+The emitted bible_books documents have ``chapters == [{chapter, verse_count}, ...]``
+sorted by chapter, with no ``chapter_number`` key and no embedded ``verses`` array.
+Rows are read back through ``run_db``, the way the readers see them.
 """
 
-from unittest.mock import MagicMock
+import json
+from unittest.mock import patch
 
 import pytest
 
+from db_connector.sqlite_connection import run_db
+from db_connector.sqlite_schema import init_schema
+from tests.helpers import seed_sqlite_bible_books, seed_sqlite_bible_texts
 from utils.usfm_parser.usfm_importer import sync_bible_books_from_texts
 
 
-class _FakeCursor:
-    """Minimal async cursor stand-in for collection.aggregate(pipeline)."""
-
-    def __init__(self, items):
-        self._items = items
-
-    def __aiter__(self):
-        return self._gen()
-
-    async def _gen(self):
-        for item in self._items:
-            yield item
-
-
-class _FakeTextsCollection:
-    def __init__(self, agg_result):
-        self._agg_result = agg_result
-        self.last_pipeline = None
-
-    def aggregate(self, pipeline):
-        self.last_pipeline = pipeline
-        return _FakeCursor(self._agg_result)
+def _verses(language_code: str, book_code: str, chapter_sizes: dict[int, int]) -> list[dict]:
+    return [
+        {
+            "language_code": language_code,
+            "book_code": book_code,
+            "chapter": chapter,
+            "verse": verse,
+            "translated_text": "x",
+        }
+        for chapter, size in chapter_sizes.items()
+        for verse in range(1, size + 1)
+    ]
 
 
-class _FakeBooksCollection:
-    def __init__(self):
-        self.update_calls = []
+async def _books(language_code: str | None = None, db_path=None) -> dict[str, dict]:
+    def read(conn):
+        return conn.execute(
+            "SELECT id, data FROM bible_books WHERE (? IS NULL OR language_code = ?)",
+            (language_code, language_code),
+        ).fetchall()
 
-    async def update_one(self, filter_doc, update_doc, upsert=False):
-        self.update_calls.append((filter_doc, update_doc, upsert))
-        return MagicMock()
-
-
-class _FakeDB:
-    def __init__(self, texts_coll, books_coll):
-        self._collections = {"bible_texts": texts_coll, "bible_books": books_coll}
-
-    def __getitem__(self, name):
-        return self._collections[name]
-
-
-class _FakeConnector:
-    def __init__(self, db):
-        self._db = db
-
-    def get_database(self):
-        return self._db
-
-
-def _make_connector(agg_result):
-    texts = _FakeTextsCollection(agg_result)
-    books = _FakeBooksCollection()
-    db = _FakeDB(texts, books)
-    return _FakeConnector(db), books
+    return {
+        json.loads(data)["book_code"]: {"id": row_id, **json.loads(data)}
+        for row_id, data in await run_db(read, db_path)
+    }
 
 
 class TestSyncBibleBooksCanonicalShape:
-    @pytest.mark.asyncio
-    async def test_chapters_sorted_and_shaped_correctly(self):
-        """Output preserves the two-stage-$group shape, sorted by chapter."""
-        agg_result = [
-            {
-                "_id": "genesis",
-                "chapters": [
-                    {"chapter": 2, "verse_count": 25},
-                    {"chapter": 1, "verse_count": 31},
-                ],
-                "total_verses": 56,
-            }
-        ]
-        connector, books = _make_connector(agg_result)
+    async def test_chapters_sorted_and_shaped_correctly(self, sqlite_db):
+        # Chapter 2 is inserted before chapter 1 on purpose.
+        seed_sqlite_bible_texts(sqlite_db, _verses("english", "genesis", {2: 3, 1: 4}))
 
-        count = await sync_bible_books_from_texts("english", connector=connector)
+        count = await sync_bible_books_from_texts("english")
 
         assert count == 1
-        assert len(books.update_calls) == 1
-        _filter, update_doc, upsert = books.update_calls[0]
-        assert upsert is True
-
-        chapters = update_doc["$set"]["chapters"]
-        assert chapters == [
-            {"chapter": 1, "verse_count": 31},
-            {"chapter": 2, "verse_count": 25},
+        genesis = (await _books())["genesis"]
+        assert genesis["chapters"] == [
+            {"chapter": 1, "verse_count": 4},
+            {"chapter": 2, "verse_count": 3},
         ]
-        assert update_doc["$set"]["total_chapters"] == 2
-        assert update_doc["$set"]["total_verses"] == 56
+        assert genesis["total_chapters"] == 2
+        assert genesis["total_verses"] == 7
+        assert genesis["book_name"] == "Genesis"
+        assert genesis["translation_status"] == "imported"
 
-    @pytest.mark.asyncio
-    async def test_no_legacy_chapter_number_or_verses(self):
-        """Emitted chapter entries must not carry chapter_number or embedded verses."""
-        agg_result = [
-            {
-                "_id": "genesis",
-                "chapters": [{"chapter": 1, "verse_count": 31}],
-                "total_verses": 31,
-            }
-        ]
-        connector, books = _make_connector(agg_result)
+    async def test_no_legacy_chapter_number_or_verses(self, sqlite_db):
+        seed_sqlite_bible_texts(sqlite_db, _verses("english", "genesis", {1: 2}))
 
-        await sync_bible_books_from_texts("english", connector=connector)
+        await sync_bible_books_from_texts("english")
 
-        chapters = books.update_calls[0][1]["$set"]["chapters"]
-        for ch in chapters:
-            assert "chapter_number" not in ch
-            assert "verses" not in ch
-            assert set(ch.keys()) == {"chapter", "verse_count"}
+        for chapter in (await _books())["genesis"]["chapters"]:
+            assert set(chapter) == {"chapter", "verse_count"}
 
-    @pytest.mark.asyncio
-    async def test_does_not_write_language_name(self):
-        """language_name is optional/denormalized — this writer must not set it."""
-        agg_result = [
-            {
-                "_id": "genesis",
-                "chapters": [{"chapter": 1, "verse_count": 31}],
-                "total_verses": 31,
-            }
-        ]
-        connector, books = _make_connector(agg_result)
+    async def test_does_not_write_language_name(self, sqlite_db):
+        seed_sqlite_bible_texts(sqlite_db, _verses("kope", "genesis", {1: 2}))
 
-        await sync_bible_books_from_texts("kope", connector=connector)
+        await sync_bible_books_from_texts("kope")
 
-        _filter, update_doc, _upsert = books.update_calls[0]
-        assert "language_name" not in update_doc["$set"]
-        assert "language_name" not in update_doc.get("$setOnInsert", {})
+        assert "language_name" not in (await _books())["genesis"]
 
-    @pytest.mark.asyncio
-    async def test_multiple_books_each_get_own_update(self):
-        """Each grouped book_code produces its own update_one call."""
-        agg_result = [
-            {
-                "_id": "genesis",
-                "chapters": [{"chapter": 1, "verse_count": 31}],
-                "total_verses": 31,
-            },
-            {
-                "_id": "exodus",
-                "chapters": [{"chapter": 1, "verse_count": 22}],
-                "total_verses": 22,
-            },
-        ]
-        connector, books = _make_connector(agg_result)
+    async def test_testament_and_canonical_order(self, sqlite_db):
+        seed_sqlite_bible_texts(
+            sqlite_db,
+            _verses("kope", "genesis", {1: 1}) + _verses("kope", "matthew", {1: 1}),
+        )
 
-        count = await sync_bible_books_from_texts("english", connector=connector)
+        await sync_bible_books_from_texts("kope")
+
+        books = await _books()
+        assert books["genesis"]["metadata"] == {"testament": "old", "canonical_order": 1}
+        assert books["matthew"]["metadata"] == {"testament": "new", "canonical_order": 40}
+
+    async def test_multiple_books_each_get_own_row(self, sqlite_db):
+        seed_sqlite_bible_texts(
+            sqlite_db,
+            _verses("english", "genesis", {1: 2}) + _verses("english", "exodus", {1: 3}),
+        )
+
+        count = await sync_bible_books_from_texts("english")
 
         assert count == 2
-        assert len(books.update_calls) == 2
-        book_codes = {call[0]["book_code"] for call in books.update_calls}
-        assert book_codes == {"genesis", "exodus"}
+        assert set(await _books()) == {"genesis", "exodus"}
 
-    @pytest.mark.asyncio
-    async def test_no_matching_texts_yields_no_updates(self):
-        """An empty aggregation result performs zero writes."""
-        connector, books = _make_connector([])
+    async def test_only_the_given_language_is_synced(self, sqlite_db):
+        seed_sqlite_bible_texts(
+            sqlite_db,
+            _verses("kope", "genesis", {1: 2}) + _verses("other", "exodus", {1: 2}),
+        )
 
-        count = await sync_bible_books_from_texts("nonexistent_lang", connector=connector)
+        await sync_bible_books_from_texts("kope")
+
+        assert set(await _books()) == {"genesis"}
+
+    async def test_no_matching_texts_yields_no_rows(self, sqlite_db):
+        count = await sync_bible_books_from_texts("nonexistent_lang")
 
         assert count == 0
-        assert books.update_calls == []
+        assert await _books() == {}
+
+
+class TestSyncBibleBooksUpsert:
+    async def test_second_run_keeps_rows_ids_and_created_at(self, sqlite_db):
+        seed_sqlite_bible_texts(sqlite_db, _verses("kope", "genesis", {1: 2}))
+        await sync_bible_books_from_texts("kope")
+        before = (await _books())["genesis"]
+
+        seed_sqlite_bible_texts(sqlite_db, _verses("kope", "genesis", {2: 1}))
+        await sync_bible_books_from_texts("kope")
+        after = await _books()
+
+        assert len(after) == 1
+        assert after["genesis"]["id"] == before["id"]
+        assert after["genesis"]["created_at"] == before["created_at"]
+        assert after["genesis"]["updated_at"] != before["updated_at"]
+        assert after["genesis"]["total_chapters"] == 2
+        assert len(after["genesis"]["chapters"]) == 2
+
+    async def test_other_metadata_keys_survive(self, sqlite_db):
+        seed_sqlite_bible_texts(sqlite_db, _verses("kope", "genesis", {1: 2}))
+        seed_sqlite_bible_books(
+            sqlite_db,
+            [
+                {
+                    "language_code": "kope",
+                    "book_code": "genesis",
+                    "created_at": "2020-01-01T00:00:00.000000+00:00",
+                    "metadata": {"ai_model": "some-model", "canonical_order": 99},
+                }
+            ],
+        )
+
+        await sync_bible_books_from_texts("kope")
+
+        genesis = (await _books())["genesis"]
+        assert genesis["metadata"] == {
+            "ai_model": "some-model",
+            "testament": "old",
+            "canonical_order": 1,
+        }
+        assert genesis["created_at"] == "2020-01-01T00:00:00.000000+00:00"
+
+    async def test_db_path_reaches_only_the_given_file(self, sqlite_db, tmp_path):
+        scratch = tmp_path / "scratch.sqlite3"
+        await run_db(init_schema, scratch, write=True)
+        seed_sqlite_bible_texts(scratch, _verses("kope", "genesis", {1: 2}))
+
+        count = await sync_bible_books_from_texts("kope", db_path=scratch)
+
+        assert count == 1
+        assert set(await _books(db_path=scratch)) == {"genesis"}
+        assert await _books() == {}
+
+
+class TestSyncBibleBooksErrors:
+    async def test_error_propagates_to_the_caller(self, sqlite_db):
+        seed_sqlite_bible_texts(sqlite_db, _verses("kope", "genesis", {1: 2}))
+
+        # The function imports get_all_book_codes when it runs, so patching the
+        # source module reaches it.
+        with (
+            patch(
+                "utils.usfm_parser.usfm_book_codes.get_all_book_codes",
+                side_effect=RuntimeError("boom"),
+            ),
+            pytest.raises(RuntimeError, match="boom"),
+        ):
+            await sync_bible_books_from_texts("kope")

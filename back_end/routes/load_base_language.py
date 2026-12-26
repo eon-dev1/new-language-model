@@ -1,29 +1,30 @@
 # load_base_language.py
 """
-Endpoint to ensure the base language (English WEB) is loaded into MongoDB.
+Endpoint to ensure the base language (English WEB) is loaded into the database.
 
 Idempotent: returns immediately if already loaded, otherwise runs the full
 USFM import from bundled data. Designed for future extensibility — additional
 base languages (Hebrew, Greek) slot in by adding constants and a branch.
 """
 
+import json
 import logging
-from datetime import UTC, datetime
+import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from constants import Collection
-from db_connector.connection import MongoDBConnector
+from db_connector.sqlite_connection import run_db
+from shared.storage_conventions import utc_now_iso
 from utils.phrase_index.builder import build_phrase_index
 from utils.usfm_parser.usfm_importer import (
-    import_usfm_directory_to_mongodb,
+    import_usfm_directory,
     sync_bible_books_from_texts,
 )
 from utils.word_index.builder import build_word_index
 
-from .dependencies import api_error, get_db
+from .dependencies import api_error
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -60,9 +61,7 @@ class EnsureBaseLanguageResponse(BaseModel):
 
 
 @router.post("/ensure-base-language", response_model=EnsureBaseLanguageResponse)
-async def ensure_base_language(
-    request: EnsureBaseLanguageRequest, db: MongoDBConnector = Depends(get_db)
-):
+async def ensure_base_language(request: EnsureBaseLanguageRequest):
     """
     Ensure the selected base language is loaded in the database.
 
@@ -78,12 +77,14 @@ async def ensure_base_language(
             ),
         )
 
-    database = db.get_database()
-    languages_collection = database[Collection.LANGUAGES]
-
     # ── Fast path: already fully loaded ───────────────────────────────────────
-    existing = await languages_collection.find_one(
-        {"language_code": ENGLISH_LANGUAGE_CODE, "base_language_load_complete": True}
+    # json_extract returns 1 for a stored true, so compare with 1.
+    existing = await run_db(
+        lambda conn: conn.execute(
+            "SELECT 1 FROM languages WHERE language_code = ? "
+            "AND json_extract(data, '$.base_language_load_complete') = 1",
+            (ENGLISH_LANGUAGE_CODE,),
+        ).fetchone()
     )
     if existing:
         logger.info("English base language already loaded — returning fast path")
@@ -108,7 +109,7 @@ async def ensure_base_language(
     logger.info(f"Starting English base language import from {BUNDLED_ENGLISH_USFM}")
 
     try:
-        result = await import_usfm_directory_to_mongodb(
+        result = await import_usfm_directory(
             dirpath=BUNDLED_ENGLISH_USFM,
             language_code=ENGLISH_LANGUAGE_CODE,
             language_name=ENGLISH_LANGUAGE_NAME,
@@ -120,52 +121,76 @@ async def ensure_base_language(
         total_verses = result.verses_imported + result.verses_updated
 
         # ── Upsert languages document ──────────────────────────────────────────
-        # base_language_load_complete is written ONLY here, on full success.
-        # $setOnInsert fields apply only when a new document is created.
-        bible_texts = database[Collection.BIBLE_TEXTS]
-        verses_verified = await bible_texts.count_documents(
-            {"language_code": ENGLISH_LANGUAGE_CODE, "human_verified": True}
-        )
+        # The load flag is true only when no file failed to write. Parse
+        # rejections do not count: the bundled directory has front matter and
+        # deuterocanon files the parser rejects on every healthy load.
+        # The seeded row keeps its id, created_at, status and metadata.source
+        # (the insert document is used only when there is no row), so this is an
+        # upsert that sets named keys, never INSERT OR REPLACE. Booleans and
+        # objects go in through json(?): a bound Python bool would be stored as 1,
+        # and translation_stats is replaced whole, which json_patch would not do.
+        now = utc_now_iso()
+        load_complete = not result.failed_files
 
-        await languages_collection.update_one(
-            {"language_code": ENGLISH_LANGUAGE_CODE},
-            {
-                "$set": {
-                    "language_name": ENGLISH_LANGUAGE_NAME,
-                    "language_code": ENGLISH_LANGUAGE_CODE,
-                    "is_base_language": True,
-                    "base_language_load_complete": True,
-                    "total_verses": total_verses,
-                    "translation_stats": {
-                        "books_started": result.books_processed,
-                        "books_completed": 0,
-                        "verses_translated": total_verses,
-                        "verses_verified": verses_verified,
-                        "last_updated": datetime.now(UTC),
-                    },
-                    "metadata.creator": "bundled_import",
-                },
-                "$setOnInsert": {
-                    "created_at": datetime.now(UTC),
-                    "status": "active",
-                },
-            },
-            upsert=True,
-        )
+        def save_language(conn) -> None:
+            verses_verified = conn.execute(
+                "SELECT COUNT(*) FROM bible_texts WHERE language_code = ? AND human_verified = 1",
+                (ENGLISH_LANGUAGE_CODE,),
+            ).fetchone()[0]
+            translation_stats = {
+                "books_started": result.books_processed,
+                "books_completed": 0,
+                "verses_translated": total_verses,
+                "verses_verified": verses_verified,
+                "last_updated": now,
+            }
+            language_doc = {
+                "language_name": ENGLISH_LANGUAGE_NAME,
+                "language_code": ENGLISH_LANGUAGE_CODE,
+                "is_base_language": True,
+                "base_language_load_complete": load_complete,
+                "total_verses": total_verses,
+                "translation_stats": translation_stats,
+                "metadata": {"creator": "bundled_import"},
+                "created_at": now,
+                "status": "active",
+            }
+            conn.execute(
+                "INSERT INTO languages (id, data) VALUES (?, ?) "
+                "ON CONFLICT (language_code) DO UPDATE SET data = json_set(data, "
+                "'$.language_name', json(?), "
+                "'$.is_base_language', json(?), "
+                "'$.base_language_load_complete', json(?), "
+                "'$.total_verses', json(?), "
+                "'$.translation_stats', json(?), "
+                "'$.metadata.creator', json(?))",
+                (
+                    str(uuid.uuid4()),
+                    json.dumps(language_doc),
+                    json.dumps(ENGLISH_LANGUAGE_NAME),
+                    json.dumps(True),
+                    json.dumps(load_complete),
+                    json.dumps(total_verses),
+                    json.dumps(translation_stats),
+                    json.dumps("bundled_import"),
+                ),
+            )
+
+        await run_db(save_language, write=True)
         logger.info(f"English language document upserted ({total_verses} total verses)")
 
         # ── Non-fatal post-import steps ────────────────────────────────────────
         warnings = []
 
         try:
-            idx = await build_word_index(db, ENGLISH_LANGUAGE_CODE)
+            idx = await build_word_index(ENGLISH_LANGUAGE_CODE)
             logger.info(f"Word index built: {idx['words_indexed']} words in {idx['duration_ms']}ms")
         except Exception as e:
             warnings.append("Word index build failed")
             logger.warning(f"Word index build failed (non-fatal): {e}")
 
         try:
-            pidx = await build_phrase_index(db, ENGLISH_LANGUAGE_CODE)
+            pidx = await build_phrase_index(ENGLISH_LANGUAGE_CODE)
             logger.info(
                 f"Phrase index built: {pidx['phrases_emitted']} phrases in {pidx['duration_ms']}ms"
             )
@@ -174,11 +199,14 @@ async def ensure_base_language(
             logger.warning(f"Phrase index build failed (non-fatal): {e}")
 
         try:
-            synced = await sync_bible_books_from_texts(ENGLISH_LANGUAGE_CODE, db)
+            synced = await sync_bible_books_from_texts(ENGLISH_LANGUAGE_CODE)
             logger.info(f"bible_books sync: {synced} books")
         except Exception as e:
             warnings.append("Bible books sync failed")
             logger.warning(f"Bible books sync failed (non-fatal): {e}")
+
+        if result.failed_files:
+            warnings.append("Some books failed to import")
 
         message = (
             f"Imported {result.verses_imported} verses, "

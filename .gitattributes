@@ -1,1 +1,5 @@
 * text=auto eol=lf
+
+# Third-party Bible text with published SHA-256 checksums (signature.txt.asc):
+# store and check out the bytes as released, with no line-ending conversion.
+data/bibles/eng-web_usfm/** -text

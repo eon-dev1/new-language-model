@@ -29,7 +29,6 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from db_connector.connection import get_mongodb_connector
 from shared.llm_tool_loop import get_context_window, run_tool_loop
 from shared.system_prompt import SYSTEM_PROMPT, compose_prompt, load_skill
 from shared.tool_registry import get_tools
@@ -170,8 +169,6 @@ async def translate_verse_stream(
     async def generate():
         try:
             language_code = language.lower().replace(" ", "_").replace("-", "_")
-            db = await get_mongodb_connector()
-
             system = SYSTEM_PROMPT
 
             messages = [
@@ -197,7 +194,6 @@ async def translate_verse_stream(
                 messages,
                 system,
                 tools,
-                db,
                 conversation_id=None,  # No chat persistence
                 context_window=context_window,
                 thinking_enabled=False,  # Explicit: no thinking for translation
@@ -250,8 +246,6 @@ async def translate_batch_stream(
     async def generate():
         try:
             language_code = language.lower().replace(" ", "_").replace("-", "_")
-            db = await get_mongodb_connector()
-
             system = _BATCH_SYSTEM
 
             # Emit static system prompt + pre-signed HMAC — frontend echoes both back on every resume call
@@ -280,7 +274,6 @@ async def translate_batch_stream(
                     messages,
                     system,
                     tools,
-                    db,
                     conversation_id=None,
                     context_window=context_window,
                     thinking_enabled=False,
@@ -323,7 +316,6 @@ async def translate_batch_resume(
 
     async def generate():
         try:
-            db = await get_mongodb_connector()
             messages = request.messages
 
             # Replace awaiting_approval placeholder with actual decision result
@@ -362,7 +354,6 @@ async def translate_batch_resume(
                     messages,
                     system=request.system_prompt,
                     tools=tools,
-                    db=db,
                     conversation_id=None,
                     context_window=context_window,
                     thinking_enabled=False,

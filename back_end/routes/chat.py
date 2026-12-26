@@ -4,22 +4,21 @@ Chat streaming endpoint.
 POST /chat/stream - SSE streaming chat with LLM, tool-use loop, context assembly.
 
 Accepts an optional conversation_id. When provided, the user message and
-final assistant response are persisted to the chat_conversations collection.
+final assistant response are persisted to the chat_conversations table.
 """
 
 import json
 import logging
 import pathlib as _pathlib
+import sqlite3
 from typing import Any, Literal
 
-from bson import ObjectId
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from db_connector.connection import get_mongodb_connector
+from db_connector.sqlite_connection import run_db
 from shared.llm_tool_loop import (
-    CONVERSATIONS_COLLECTION,
     _append_message,
     get_context_window,
     run_tool_loop,
@@ -75,12 +74,9 @@ async def chat_stream(request: ChatRequest):
 
     async def generate():
         try:
-            db = await get_mongodb_connector()
-
-            # Assemble data context from MongoDB
+            # Assemble data context from SQLite
             ctx = request.context or ChatContext()
             data_context = await assemble_context(
-                db,
                 language_code=ctx.language_code,
                 book_code=ctx.book_code,
                 chapter=ctx.chapter,
@@ -136,14 +132,13 @@ async def chat_stream(request: ChatRequest):
             if request.conversation_id and request.messages:
                 last_msg = request.messages[-1]
                 if last_msg.role == "user" and isinstance(last_msg.content, str):
-                    await _append_message(db, request.conversation_id, "user", last_msg.content)
+                    await _append_message(request.conversation_id, "user", last_msg.content)
 
             async for line in run_tool_loop(
                 provider,
                 messages,
                 system,
                 tools,
-                db,
                 conversation_id=request.conversation_id,
                 context_window=context_window,
                 thinking_enabled=request.thinking_enabled,
@@ -176,6 +171,30 @@ class ToolResultRequest(BaseModel):
     modified_input: dict | None = None
 
 
+def _claim_pending_tool_call(
+    conn: sqlite3.Connection, conversation_id: str, call_id: str
+) -> dict | str:
+    """
+    Read a conversation's pending tool call and clear it, in the caller's transaction.
+
+    Returns ``"none"`` when the conversation has no pending call (or does not exist),
+    ``"mismatch"`` (leaving the call in place) when ``call_id`` is not the pending
+    call's id, and otherwise the pending call, which is no longer stored.
+    """
+    row = conn.execute(
+        "SELECT pending_tool_call FROM chat_conversations WHERE id = ?", (conversation_id,)
+    ).fetchone()
+    if row is None or row[0] is None:
+        return "none"
+    pending = json.loads(row[0])
+    if pending["call_id"] != call_id:
+        return "mismatch"
+    conn.execute(
+        "UPDATE chat_conversations SET pending_tool_call = NULL WHERE id = ?", (conversation_id,)
+    )
+    return pending
+
+
 @router.post("/chat/tool-result")
 async def chat_tool_result(request: ToolResultRequest):
     """Resume a paused chat stream after user approves/rejects a write tool.
@@ -185,21 +204,24 @@ async def chat_tool_result(request: ToolResultRequest):
 
     async def generate():
         try:
-            db = await get_mongodb_connector()
-            coll = db.get_collection(CONVERSATIONS_COLLECTION)
-
-            # Load pending tool call
-            conv = await coll.find_one({"_id": ObjectId(request.conversation_id)})
-            if not conv or not conv.get("pending_tool_call"):
+            # Claim the pending call before anything runs, so a second approval of the
+            # same call (a double click, a retry) finds nothing and cannot run the tool again.
+            claim = await run_db(
+                lambda conn: _claim_pending_tool_call(
+                    conn, request.conversation_id, request.call_id
+                ),
+                write=True,
+            )
+            if claim == "none":
                 yield f"data: {json.dumps({'type': 'error', 'content': 'No pending tool call found'})}\n\n"
                 yield f"data: {json.dumps({'type': 'done'})}\n\n"
                 return
-
-            pending = conv["pending_tool_call"]
-            if pending["call_id"] != request.call_id:
+            if claim == "mismatch":
                 yield f"data: {json.dumps({'type': 'error', 'content': 'Tool call ID mismatch'})}\n\n"
                 yield f"data: {json.dumps({'type': 'done'})}\n\n"
                 return
+
+            pending = claim
 
             # Execute or reject the tool
             from shared.tool_registry import call_tool
@@ -216,7 +238,7 @@ async def chat_tool_result(request: ToolResultRequest):
                     f"arg_keys={sorted(tool_input.keys()) if isinstance(tool_input, dict) else type(tool_input).__name__}"
                 )
                 try:
-                    result = await call_tool(tool_name, tool_input, db)
+                    result = await call_tool(tool_name, tool_input)
                     tool_content = json.dumps(result, default=str)
                     logger.info(f"Tool result ({tool_name}): {tool_content[:500]}")
                 except Exception as e:
@@ -239,12 +261,6 @@ async def chat_tool_result(request: ToolResultRequest):
                             item["content"] = tool_content
                             break
 
-            # Clear pending tool call
-            await coll.update_one(
-                {"_id": ObjectId(request.conversation_id)},
-                {"$unset": {"pending_tool_call": ""}},
-            )
-
             # Resume via shared tool loop
             provider = get_provider()
             tools = get_tools(readonly=False, translation_only=True)
@@ -259,7 +275,6 @@ async def chat_tool_result(request: ToolResultRequest):
                 messages,
                 system,
                 tools,
-                db,
                 conversation_id=request.conversation_id,
                 context_window=context_window,
                 thinking_enabled=thinking_enabled,

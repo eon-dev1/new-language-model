@@ -19,9 +19,7 @@ Handlers with no `as e` are invisible to this scan, correctly — after Step 4
 the SSE handlers bind nothing, so nothing can leak.
 
 This scan tracks only the *exception object*. It does not cover other
-sensitive data reaching a response (e.g. subprocess stderr in
-routes/db_backup.py) — that is what the dedicated test in test_db_backup.py
-guards.
+sensitive data reaching a response.
 """
 
 import ast
@@ -36,7 +34,6 @@ SCAN_TARGETS = [
     BACK_END / "shared" / "llm_tool_loop.py",
     BACK_END / "utils" / "llm_provider.py",
     BACK_END / "utils" / "openai_provider.py",
-    BACK_END / "db_connector" / "connection.py",
 ]
 
 SAFE_CALL_NAMES = {"api_error"}

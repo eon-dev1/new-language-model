@@ -1,74 +1,21 @@
 """
 Shared fixtures for MCP server tests.
 
-Provides mock MongoDB connector with test data matching schema_definition.py.
+Seeds a temporary SQLite file with test data matching schema_definition.py.
 """
 
-import re
 from datetime import datetime
-from functools import cmp_to_key
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-
-def _match_value(doc_value, query_value):
-    """
-    Match a document value against a query value, supporting MongoDB operators.
-
-    Supports: $in, $gte, $lte, $gt, $lt, $ne, $regex (with $options)
-    """
-    if isinstance(query_value, dict):
-        # Handle MongoDB operators
-        for op, op_value in query_value.items():
-            if op == "$in":
-                if doc_value not in op_value:
-                    return False
-            elif op == "$gte":
-                if doc_value is None or doc_value < op_value:
-                    return False
-            elif op == "$lte":
-                if doc_value is None or doc_value > op_value:
-                    return False
-            elif op == "$gt":
-                if doc_value is None or doc_value <= op_value:
-                    return False
-            elif op == "$lt":
-                if doc_value is None or doc_value >= op_value:
-                    return False
-            elif op == "$ne":
-                if doc_value == op_value:
-                    return False
-            elif op == "$regex":
-                flags = re.IGNORECASE if query_value.get("$options") == "i" else 0
-                if not re.search(op_value, str(doc_value or ""), flags):
-                    return False
-            elif op == "$options":
-                # Skip - handled with $regex
-                pass
-            else:
-                # Unknown operator - skip for forward compatibility
-                pass
-        return True
-    # Simple equality
-    return doc_value == query_value
-
-
-def _matches_query(doc, query):
-    """Check if a document matches a MongoDB query (supports $or, $and)."""
-    for key, value in query.items():
-        if key == "$or":
-            if not any(_matches_query(doc, clause) for clause in value):
-                return False
-        elif key == "$and":
-            if not all(_matches_query(doc, clause) for clause in value):
-                return False
-        else:
-            doc_value = doc.get(key)
-            if not _match_value(doc_value, value):
-                return False
-    return True
-
+from tests.helpers import (
+    seed_sqlite_bible_books,
+    seed_sqlite_bible_texts,
+    seed_sqlite_correction_log,
+    seed_sqlite_dictionaries,
+    seed_sqlite_languages,
+    seed_sqlite_notes,
+)
 
 # Test data matching actual schema from schema_definition.py
 TEST_LANGUAGES = [
@@ -187,7 +134,7 @@ _HEBREW_GENESIS_VERSES = [
     "ויקרא אלהים לאור יום ולחשך קרא לילה",
 ]
 
-# Bughotu Genesis 1:3-7 (AI translations, with human override on verse 5)
+# Bughotu Genesis 1:3-7 (AI translations)
 _BUGHOTU_GENESIS_VERSES_AI = {
     3: "Na God ke taram, 'Ke rarangai ke atu mai,' ma na rarangai ke atu mai.",
     4: "Na God ke re'a na rarangai ke ke'a, ma ke tufa'i na rarangai hahoru na vunagi.",
@@ -195,10 +142,6 @@ _BUGHOTU_GENESIS_VERSES_AI = {
     6: "Na God ke taram, 'Ke tohu i loko na beti ke tufa'i na beti hahoru na beti.'",
     7: "Na God ke au'uta na tohu ma ke tufa'i na beti i raro na tohu.",
 }
-
-_BUGHOTU_GENESIS_VERSE_5_HUMAN = (
-    "Na God ke goroa na rarangai 'Dani,' ma na vunagi ke goroa 'Bongi.' (Human verified)"
-)
 
 TEST_BIBLE_TEXTS = [
     # English Genesis 1:1-10 (10 verses for batch testing)
@@ -230,7 +173,7 @@ TEST_BIBLE_TEXTS = [
         }
         for i in range(5)
     ],
-    # Bughotu Genesis 1:3-7 (AI translations for parallel fetch testing)
+    # Bughotu Genesis 1:3-7 (AI translations for parallel fetch testing; one row per verse)
     *[
         {
             "_id": f"verse_bughotu_gen_1_{v}_ai",
@@ -245,18 +188,6 @@ TEST_BIBLE_TEXTS = [
         }
         for v in [3, 4, 5, 6, 7]
     ],
-    # Bughotu Genesis 1:5 HUMAN version (to test human > ai priority)
-    {
-        "_id": "verse_bughotu_gen_1_5_human",
-        "language_code": "bughotu",
-        "book_code": "genesis",
-        "chapter": 1,
-        "verse": 5,
-        "translation_type": "human",
-        "translated_text": _BUGHOTU_GENESIS_VERSE_5_HUMAN,
-        "human_verified": True,
-        "created_at": datetime(2024, 1, 1),
-    },
 ]
 
 TEST_DICTIONARIES = [
@@ -421,185 +352,21 @@ TEST_CORRECTION_LOG = [
     },
 ]
 
-TEST_GRAMMAR_SYSTEMS = [
-    {
-        "_id": "grammar_heb_human",
-        "language_code": "heb",
-        "language_name": "Hebrew",
-        "translation_type": "human",
-        "grammar_system_name": "Hebrew Grammar System",
-        "categories": {
-            "phonology": {
-                "description": "Hebrew sound system",
-                "subcategories": ["consonants", "vowels"],
-                "notes": ["22 consonant phonemes"],
-                "examples": ["aleph is a glottal stop"],
-            },
-            "morphology": {
-                "description": "Hebrew word formation",
-                "subcategories": [],
-                "notes": [],
-                "examples": [],
-            },
-            "syntax": {"description": "", "subcategories": [], "notes": [], "examples": []},
-            "semantics": {"description": "", "subcategories": [], "notes": [], "examples": []},
-            "discourse": {"description": "", "subcategories": [], "notes": [], "examples": []},
-        },
-        "created_at": datetime(2024, 1, 1),
-    }
-]
-
-
-class AsyncIterator:
-    """Helper to mock async iteration (for cursor operations)"""
-
-    def __init__(self, items):
-        self.items = iter(items)
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        try:
-            return next(self.items)
-        except StopIteration as e:
-            raise StopAsyncIteration from e
-
 
 @pytest.fixture
-def mock_mcp_db():
+def mock_mcp_db(sqlite_db):
     """
-    Mock MongoDBConnector for MCP server tests.
+    Seed the test's SQLite file with the MCP test data.
 
-    Provides realistic test data matching schema_definition.py.
-    Collections: languages, bible_books, bible_texts, dictionaries, grammar_systems
+    Every tool reads SQLite through ``run_db``, so there is nothing to mock; a
+    test requests this fixture for the seeding and calls the tools directly.
+
+    Seeded: languages, bible_books, bible_texts, notes, correction_log and
+    dictionaries.
     """
-    db = MagicMock()
-
-    # Collection data lookup
-    _collections_data = {
-        "languages": TEST_LANGUAGES,
-        "bible_books": TEST_BIBLE_BOOKS,
-        "bible_texts": TEST_BIBLE_TEXTS,
-        "dictionaries": TEST_DICTIONARIES,
-        "grammar_systems": TEST_GRAMMAR_SYSTEMS,
-        "language_notes": TEST_LANGUAGE_NOTES,
-        "correction_log": TEST_CORRECTION_LOG,
-    }
-
-    # Collection mocks cache
-    _collection_cache = {}
-
-    def make_collection_mock(name):
-        """Create a mock collection with find_one, find, etc."""
-        data = _collections_data.get(name, [])
-        coll = MagicMock()
-
-        # find_one: return first matching doc or None
-        async def mock_find_one(query):
-            for doc in data:
-                if _matches_query(doc, query):
-                    return doc
-            return None
-
-        coll.find_one = AsyncMock(side_effect=mock_find_one)
-
-        # find: return cursor-like object that respects skip/limit/sort
-        def mock_find(query=None):
-            query = query or {}
-            results = [doc for doc in data if _matches_query(doc, query)]
-
-            # Create cursor with state tracking
-            class MockCursor:
-                def __init__(self, docs):
-                    self._docs = list(docs)  # Copy to avoid mutation
-                    self._skip = 0
-                    self._limit = None
-
-                def sort(self, key_or_list, direction=None):
-                    """
-                    Sort documents by field(s).
-
-                    Supports:
-                    - sort("field") or sort("field", 1/-1)
-                    - sort([("field1", 1), ("field2", -1)])
-                    """
-                    if isinstance(key_or_list, str):
-                        sort_spec = [(key_or_list, direction or 1)]
-                    elif isinstance(key_or_list, list):
-                        sort_spec = key_or_list
-                    else:
-                        sort_spec = list(key_or_list.items())
-
-                    def compare(a, b):
-                        for field, sort_dir in sort_spec:
-                            a_val = a.get(field)
-                            b_val = b.get(field)
-                            # Handle None values (sort to end)
-                            if a_val is None and b_val is None:
-                                continue
-                            if a_val is None:
-                                return sort_dir
-                            if b_val is None:
-                                return -sort_dir
-                            # Compare values
-                            if a_val < b_val:
-                                return -sort_dir
-                            if a_val > b_val:
-                                return sort_dir
-                        return 0
-
-                    self._docs = sorted(self._docs, key=cmp_to_key(compare))
-                    return self
-
-                def skip(self, n):
-                    self._skip = n
-                    return self
-
-                def limit(self, n):
-                    self._limit = n
-                    return self
-
-                async def to_list(self, length=None):
-                    docs = self._docs[self._skip :]
-                    if self._limit is not None:
-                        docs = docs[: self._limit]
-                    return docs
-
-                def __aiter__(self):
-                    docs = self._docs[self._skip :]
-                    if self._limit is not None:
-                        docs = docs[: self._limit]
-                    return AsyncIterator(docs)
-
-            return MockCursor(results)
-
-        coll.find = MagicMock(side_effect=mock_find)
-
-        # count_documents
-        async def mock_count(query=None):
-            query = query or {}
-            count = 0
-            for doc in data:
-                if _matches_query(doc, query):
-                    count += 1
-            return count
-
-        coll.count_documents = AsyncMock(side_effect=mock_count)
-
-        # update_one, insert_one for write operations
-        coll.update_one = AsyncMock(return_value=MagicMock(modified_count=1))
-        coll.insert_one = AsyncMock(return_value=MagicMock(inserted_id="new_id"))
-
-        return coll
-
-    def get_or_create_collection(name):
-        if name not in _collection_cache:
-            _collection_cache[name] = make_collection_mock(name)
-        return _collection_cache[name]
-
-    db.get_collection = MagicMock(side_effect=get_or_create_collection)
-    db._collection_cache = _collection_cache
-    db._collections_data = _collections_data  # Expose for test modifications
-
-    return db
+    seed_sqlite_languages(sqlite_db, TEST_LANGUAGES)
+    seed_sqlite_bible_books(sqlite_db, TEST_BIBLE_BOOKS)
+    seed_sqlite_bible_texts(sqlite_db, TEST_BIBLE_TEXTS)
+    seed_sqlite_notes(sqlite_db, TEST_LANGUAGE_NOTES)
+    seed_sqlite_correction_log(sqlite_db, TEST_CORRECTION_LOG)
+    seed_sqlite_dictionaries(sqlite_db, TEST_DICTIONARIES)

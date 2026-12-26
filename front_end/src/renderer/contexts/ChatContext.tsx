@@ -1,7 +1,7 @@
 /**
  * Chat Context - Manages chat state, messages, streaming, and conversation persistence.
  *
- * Conversations are global (not scoped to language) and persisted in MongoDB.
+ * Conversations are global (not scoped to language) and persisted in the local database.
  * App context (current view, language, book, chapter) is sent per-message.
  */
 

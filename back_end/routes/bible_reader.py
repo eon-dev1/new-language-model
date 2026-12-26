@@ -9,18 +9,19 @@ Provides endpoints to:
 
 import asyncio
 import logging
-import re
-from datetime import UTC, datetime
+import sqlite3
+import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, HTTPException, Path, Query
 from pydantic import BaseModel
 
-from constants import Collection
-from db_connector.connection import MongoDBConnector, get_mongodb_connector
+from db_connector.sqlite_connection import run_db
+from shared.storage_conventions import fold_for_search, utc_now_iso
 from utils.phrase_index import scheduler as phrase_index_scheduler
+from utils.usfm_parser.usfm_book_codes import get_all_book_codes
 from utils.word_index.builder import build_word_index
 
-from .dependencies import api_error, get_db
+from .dependencies import api_error
 
 # Lock to prevent concurrent word index rebuilds
 _rebuild_lock = asyncio.Lock()
@@ -32,6 +33,22 @@ _background_tasks: set[asyncio.Task] = set()
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def _recount_verified(conn: sqlite3.Connection, language_code: str) -> None:
+    """
+    Set the language's ``translation_stats.verses_verified`` to its verified verse count.
+
+    A recount, not an increment: clicking the same state twice would otherwise
+    drift the counter. Must run in the same write transaction as the verse
+    change. A language with no ``languages`` row is left alone.
+    """
+    conn.execute(
+        "UPDATE languages SET data = json_set(data, '$.translation_stats.verses_verified', "
+        "(SELECT COUNT(*) FROM bible_texts WHERE language_code = ? AND human_verified = 1)) "
+        "WHERE language_code = ?",
+        (language_code, language_code),
+    )
 
 
 class VerseData(BaseModel):
@@ -93,7 +110,6 @@ async def get_chapter_verses(
     language: str = Path(..., description="Language code (e.g., 'kope', 'french')"),
     book_code: str = Path(..., description="Book code (e.g., 'GEN', 'MAT')"),
     chapter: int = Path(..., ge=1, description="Chapter number"),
-    db: MongoDBConnector = Depends(get_db),
 ) -> ChapterResponse:
     """
     Fetch all verses for a specific chapter with both English and translated text.
@@ -118,44 +134,32 @@ async def get_chapter_verses(
         # Normalize book code - preserve case as stored
         normalized_book_code = book_code.strip()
 
-        database = db.get_database()
-        bible_texts = database[Collection.BIBLE_TEXTS]
+        def read(conn: sqlite3.Connection):
+            english_rows = conn.execute(
+                "SELECT verse, english_text FROM bible_texts "
+                "WHERE language_code = 'english' AND book_code = ? AND chapter = ? ORDER BY verse",
+                (normalized_book_code, chapter),
+            ).fetchall()
+            target_rows = conn.execute(
+                "SELECT verse, translated_text, human_verified FROM bible_texts "
+                "WHERE language_code = ? AND book_code = ? AND chapter = ? ORDER BY verse",
+                (language_code, normalized_book_code, chapter),
+            ).fetchall()
+            return english_rows, target_rows
 
-        # Fetch English (base language) verses for this chapter
-        english_cursor = bible_texts.find(
-            {
-                "language_code": "english",
-                "book_code": normalized_book_code,
-                "chapter": chapter,
-            },
-            {"_id": 0, "verse": 1, "english_text": 1},
-        ).sort("verse", 1)
+        english_rows, target_rows = await run_db(read)
 
-        english_verses = {}
-        async for doc in english_cursor:
-            english_verses[doc["verse"]] = doc.get("english_text", "")
+        english_verses = {verse: text or "" for verse, text in english_rows}
 
-        # Fetch target language verses
-        target_cursor = bible_texts.find(
-            {
-                "language_code": language_code,
-                "book_code": normalized_book_code,
-                "chapter": chapter,
-            },
-            {"_id": 0, "verse": 1, "translated_text": 1, "human_verified": 1},
-        ).sort("verse", 1)
-
-        verses = []
-        async for doc in target_cursor:
-            verse_num = doc["verse"]
-            verses.append(
-                VerseData(
-                    verse=verse_num,
-                    english_text=english_verses.get(verse_num, ""),
-                    translated_text=doc.get("translated_text", ""),
-                    human_verified=doc.get("human_verified", False),
-                )
+        verses = [
+            VerseData(
+                verse=verse_num,
+                english_text=english_verses.get(verse_num, ""),
+                translated_text=translated_text or "",
+                human_verified=bool(human_verified),
             )
+            for verse_num, translated_text, human_verified in target_rows
+        ]
 
         # If no translation exists, fall back to English-only
         if not verses and english_verses:
@@ -206,7 +210,6 @@ async def update_verse_verification(
     chapter: int = Path(..., ge=1, description="Chapter number"),
     verse: int = Path(..., ge=1, description="Verse number"),
     request: VerifyVerseRequest = ...,
-    db: MongoDBConnector = Depends(get_db),
 ) -> VerifyVerseResponse:
     """
     Update the human_verified status for a specific verse.
@@ -229,36 +232,28 @@ async def update_verse_verification(
         language_code = language.lower().replace(" ", "_").replace("-", "_")
         normalized_book_code = book_code.strip()
 
-        database = db.get_database()
-        bible_texts = database[Collection.BIBLE_TEXTS]
+        def verify(conn: sqlite3.Connection) -> bool:
+            updated = conn.execute(
+                "UPDATE bible_texts SET human_verified = ?, updated_at = ? "
+                "WHERE language_code = ? AND book_code = ? AND chapter = ? AND verse = ?",
+                (
+                    int(request.human_verified),
+                    utc_now_iso(),
+                    language_code,
+                    normalized_book_code,
+                    chapter,
+                    verse,
+                ),
+            ).rowcount
+            if updated == 0:
+                return False
+            _recount_verified(conn, language_code)
+            return True
 
-        result = await bible_texts.update_one(
-            {
-                "language_code": language_code,
-                "book_code": normalized_book_code,
-                "chapter": chapter,
-                "verse": verse,
-            },
-            {
-                "$set": {
-                    "human_verified": request.human_verified,
-                    "updated_at": datetime.now(UTC),
-                }
-            },
-        )
-
-        if result.matched_count == 0:
+        if not await run_db(verify, write=True):
             raise HTTPException(
                 status_code=404, detail=f"Verse not found: {language}/{book_code} {chapter}:{verse}"
             )
-
-        # Update verses_verified count in language document
-        languages_col = database[Collection.LANGUAGES]
-        increment = 1 if request.human_verified else -1
-        await languages_col.update_one(
-            {"language_code": language_code},
-            {"$inc": {"translation_stats.verses_verified": increment}},
-        )
 
         logger.info(
             f"Updated verification for {language_code}/{normalized_book_code} {chapter}:{verse} to {request.human_verified}"
@@ -294,7 +289,6 @@ async def update_verse_text(
     chapter: int = Path(..., ge=1, description="Chapter number"),
     verse: int = Path(..., ge=1, description="Verse number"),
     request: UpdateVerseTextRequest = ...,
-    db: MongoDBConnector = Depends(get_db),
 ) -> UpdateVerseTextResponse:
     """
     Update the translated text for a specific verse.
@@ -313,7 +307,8 @@ async def update_verse_text(
         UpdateVerseTextResponse confirming the update
 
     Raises:
-        HTTPException: 404 if verse not found, 500 on database error
+        HTTPException: 404 if the book code is not a known book (a missing verse is
+            created), 500 on database error
     """
     try:
         # Normalize language code
@@ -326,39 +321,46 @@ async def update_verse_text(
         stored_text = "" if is_cleared else raw_text
         human_verified = not is_cleared
 
-        database = db.get_database()
-        bible_texts = database[Collection.BIBLE_TEXTS]
+        # A code outside the book list could never be read back through any
+        # route, and the table's book_code CHECK would reject most of them.
+        if normalized_book_code not in get_all_book_codes():
+            raise HTTPException(status_code=404, detail=f"Unknown book code: {book_code}")
 
-        now = datetime.now(UTC)
-        await bible_texts.update_one(
-            {
-                "language_code": language_code,
-                "book_code": normalized_book_code,
-                "chapter": chapter,
-                "verse": verse,
-            },
-            {
-                "$set": {
-                    "translated_text": stored_text,
-                    "human_verified": human_verified,
-                    "updated_at": now,
-                },
-                "$setOnInsert": {
-                    "created_at": now,
-                },
-            },
-            upsert=True,
-        )
+        now = utc_now_iso()
+
+        def save(conn: sqlite3.Connection) -> None:
+            # english_text is not named, so an existing verse keeps it and a new
+            # one gets none. id and created_at are only used on insert.
+            conn.execute(
+                "INSERT INTO bible_texts (id, language_code, book_code, chapter, verse, "
+                "translated_text, human_verified, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (language_code, book_code, chapter, verse) DO UPDATE SET "
+                "translated_text = excluded.translated_text, "
+                "human_verified = excluded.human_verified, updated_at = excluded.updated_at",
+                (
+                    str(uuid.uuid4()),
+                    language_code,
+                    normalized_book_code,
+                    chapter,
+                    verse,
+                    stored_text,
+                    int(human_verified),
+                    now,
+                    now,
+                ),
+            )
+            _recount_verified(conn, language_code)
+
+        await run_db(save, write=True)
 
         logger.info(f"Updated text for {language_code}/{normalized_book_code} {chapter}:{verse}")
 
         # Fire-and-forget word index rebuild (non-blocking)
-        # Uses global connector — the request-scoped db is closed before this task runs.
         async def _rebuild():
             async with _rebuild_lock:
                 try:
-                    global_db = await get_mongodb_connector()
-                    await build_word_index(global_db, language_code)
+                    await build_word_index(language_code)
                 except Exception as e:
                     logger.warning(f"Word index rebuild failed (non-fatal): {e}")
 
@@ -409,14 +411,16 @@ async def search_bible_verses(
     language: str = Path(..., description="Language code (e.g., 'kope')"),
     q: str = Query(..., min_length=2, max_length=200, description="Search query"),
     limit: int = Query(50, ge=1, le=200, description="Max results to return"),
-    db: MongoDBConnector = Depends(get_db),
 ) -> VerseSearchResponse:
     """
     Search verse text across all books in both English and the target language.
 
-    Uses two separate regex queries (English + target) merged by
-    (book_code, chapter, verse) key, so a verse matching in both languages
-    appears exactly once. Limit is applied to the merged output.
+    Selects the verse rows of English and of the target language, keeps the
+    ones whose text contains the query after ``fold_for_search`` (case-folded,
+    NFC-normalised; ``%``, ``_`` and ``[`` are ordinary characters), and merges
+    the two sets by (book_code, chapter, verse) key, so a verse matching in both
+    languages appears exactly once. Results are in canonical book order, then
+    chapter and verse, and the limit is applied to the merged output.
 
     Returns 200 with empty results for no matches — never 404.
     """
@@ -424,62 +428,59 @@ async def search_bible_verses(
         # Inline normalization — matches every other handler in this file
         language_code = language.lower().replace(" ", "_").replace("-", "_")
 
-        safe_q = re.escape(q)  # prevents 500 on regex metacharacter input (e.g. "[")
-        regex_filter = {"$regex": safe_q, "$options": "i"}
+        folded_query = fold_for_search(q)
 
-        database = db.get_database()
-        bible_texts = database[Collection.BIBLE_TEXTS]
+        def read(conn: sqlite3.Connection):
+            english_rows = conn.execute(
+                "SELECT book_code, chapter, verse, english_text FROM bible_texts "
+                "WHERE language_code = 'english'"
+            ).fetchall()
+            target_rows = conn.execute(
+                "SELECT book_code, chapter, verse, translated_text FROM bible_texts "
+                "WHERE language_code = ?",
+                (language_code,),
+            ).fetchall()
+            return english_rows, target_rows
 
-        # Query 1: English docs
-        english_cursor = bible_texts.find(
-            {
-                "language_code": "english",
-                "english_text": regex_filter,
-            },
-            limit=limit,
+        english_rows, target_rows = await run_db(read)
+
+        # Merge by (book_code, chapter, verse). Each side keeps only its own
+        # text: an English match has no translated_text, and a target-only match
+        # has no English text.
+        results: dict[tuple[str, int, int], dict] = {}
+
+        for book_code, chapter, verse, text in english_rows:
+            if folded_query in fold_for_search(text or ""):
+                results[(book_code, chapter, verse)] = {
+                    "book_code": book_code,
+                    "chapter": chapter,
+                    "verse": verse,
+                    "english_text": text or "",
+                    "translated_text": None,
+                }
+
+        for book_code, chapter, verse, text in target_rows:
+            if folded_query not in fold_for_search(text or ""):
+                continue
+            entry = results.setdefault(
+                (book_code, chapter, verse),
+                {
+                    "book_code": book_code,
+                    "chapter": chapter,
+                    "verse": verse,
+                    "english_text": "",
+                    "translated_text": None,
+                },
+            )
+            entry["translated_text"] = text
+
+        # Canonical book order, not the alphabetical order SQL would give.
+        book_order = {code: position for position, code in enumerate(get_all_book_codes())}
+        ordered = sorted(
+            results.values(),
+            key=lambda r: (book_order.get(r["book_code"], 999), r["chapter"], r["verse"]),
         )
-
-        # Query 2: Target language docs
-        target_cursor = bible_texts.find(
-            {
-                "language_code": language_code,
-                "translated_text": regex_filter,
-            },
-            limit=limit,
-        )
-
-        # Merge by (book_code, chapter, verse) — lowercase book_code prevents
-        # case-mismatch merge failures
-        results: dict = {}
-
-        async for doc in english_cursor:
-            key = (doc["book_code"].lower(), doc["chapter"], doc["verse"])
-            if key not in results:
-                results[key] = VerseSearchResult(
-                    book_code=doc["book_code"].lower(),
-                    chapter=doc["chapter"],
-                    verse=doc["verse"],
-                    english_text=doc.get("english_text", ""),
-                    translated_text=None,
-                )
-            else:
-                results[key].english_text = doc.get("english_text", "")
-
-        async for doc in target_cursor:
-            key = (doc["book_code"].lower(), doc["chapter"], doc["verse"])
-            if key not in results:
-                results[key] = VerseSearchResult(
-                    book_code=doc["book_code"].lower(),
-                    chapter=doc["chapter"],
-                    verse=doc["verse"],
-                    english_text="",
-                    translated_text=doc.get("translated_text"),
-                )
-            else:
-                # Patch only — do NOT overwrite the whole entry (would erase english_text)
-                results[key].translated_text = doc.get("translated_text")
-
-        merged = list(results.values())[:limit]
+        merged = [VerseSearchResult(**entry) for entry in ordered[:limit]]
         return VerseSearchResponse(results=merged, count=len(merged), query=q)
 
     except Exception as e:

@@ -12,8 +12,6 @@
     "build:main": "webpack --mode production",
     "build": "npm run build:main && npm run build:renderer",
     "start": "node scripts/launch-electron.js",
-    "prepare:mongo": "node scripts/download-mongo-binaries.js",
-    "predev": "node scripts/download-mongo-binaries.js",
     "setup": "node scripts/setup.js",
     "dev": "concurrently --kill-others --success first --names \"main,renderer,electron\" \"npm run dev:main\" \"npm run dev:renderer\" \"node scripts/wait-file.js dist/main/main.js && node scripts/launch-electron.js\"",
     "lint": "eslint . --ext .ts,.tsx",

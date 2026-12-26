@@ -1,34 +1,68 @@
 # usfm_importer.py
 """
-MongoDB import functionality for USFM Bible data.
+SQLite import functionality for USFM Bible data.
 
-Imports parsed USFM verses into MongoDB collections with batch operations
-and upsert support.
+Imports parsed USFM verses into ``bible_texts`` with upsert support, and keeps
+``bible_books`` in step with what was imported. Every file is one write
+transaction, so a file that fails to write leaves nothing of itself behind.
 """
 
 import asyncio
+import json
 import logging
+import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
+
+from db_connector.sqlite_connection import run_db
+from shared.storage_conventions import utc_now_iso
 
 from .usfm_parser import ParsedVerse, parse_usfm_file
 
 logger = logging.getLogger(__name__)
 
-# Collection names (matching new_language.py)
-BIBLE_TEXTS_COLLECTION = "bible_texts"
-BIBLE_BOOKS_COLLECTION = "bible_books"
+# ``id`` and ``created_at`` appear only in VALUES, so a re-import keeps the
+# stored row's identity and creation time. The text columns, the verified flag
+# and the timestamp are rewritten on every import.
+_UPSERT_VERSE_SQL = """
+INSERT INTO bible_texts (id, language_code, book_code, chapter, verse, english_text,
+  translated_text, human_verified, language_name, created_at, updated_at, footnotes)
+VALUES (:id, :language_code, :book_code, :chapter, :verse, :english_text,
+  :translated_text, :human_verified, :language_name, :created_at, :updated_at, :footnotes)
+ON CONFLICT (language_code, book_code, chapter, verse) DO UPDATE SET
+  english_text = excluded.english_text, translated_text = excluded.translated_text,
+  human_verified = excluded.human_verified, language_name = excluded.language_name,
+  updated_at = excluded.updated_at, footnotes = excluded.footnotes
+"""
+
+# A bible_books row is (id, document). A re-sync patches the stored document
+# instead of replacing it: json_patch merges objects recursively and replaces
+# arrays, so ``chapters`` is replaced whole, the metadata keys the sync owns are
+# refreshed and any other metadata key survives. ``created_at`` is removed from
+# the patch so the stored value stays.
+_UPSERT_BOOK_SQL = """
+INSERT INTO bible_books (id, data) VALUES (?, ?)
+ON CONFLICT (language_code, book_code) DO UPDATE SET
+  data = json_patch(data, json_remove(excluded.data, '$.created_at'))
+"""
 
 
 @dataclass
 class ImportResult:
-    """Result of MongoDB import operation."""
+    """
+    Result of an import operation.
+
+    ``errors`` collects every problem, parse rejections and write failures
+    alike. ``failed_files`` holds only the files whose database write failed,
+    which are the ones worth retrying: a parse rejection fails the same way
+    every time.
+    """
 
     verses_imported: int = 0
     verses_updated: int = 0
     books_processed: int = 0
     errors: list[str] = field(default_factory=list)
+    failed_files: list[str] = field(default_factory=list)
 
     @property
     def total_processed(self) -> int:
@@ -39,30 +73,35 @@ class ImportResult:
         return self.total_processed > 0
 
 
-def _verse_to_document(
+def _verse_to_row(
     verse: ParsedVerse,
     language_code: str,
     language_name: str | None = None,
     human_verified: bool = False,
+    now: str | None = None,
 ) -> dict:
     """
-    Convert a ParsedVerse to a MongoDB document.
+    Convert a ParsedVerse to the named parameters of the upsert statement.
 
     Args:
         verse: Parsed verse data
         language_code: Language code (e.g., "english", "kope")
         language_name: Display name for the language (optional, defaults to language_code)
+        human_verified: Stored on the row
+        now: Stored timestamp for this import (defaults to the current time)
 
     Returns:
-        Dictionary suitable for MongoDB insert/update
+        Dictionary of column values. ``id`` and ``created_at`` are only used
+        when the row is new.
     """
-    now = datetime.now(UTC)
+    now = now or utc_now_iso()
 
     # For English (base language), text goes to english_text
     # For other languages, it could go to translated_text
     is_english = language_code.lower() == "english"
 
     return {
+        "id": str(uuid.uuid4()),
         "language_code": language_code,
         "language_name": language_name or language_code,
         "book_code": verse.book_code,
@@ -70,40 +109,40 @@ def _verse_to_document(
         "verse": verse.verse,
         "english_text": verse.clean_text if is_english else "",
         "translated_text": "" if is_english else verse.clean_text,
-        "footnotes": verse.footnotes or [],
+        # The default arguments are deliberate: non-ASCII is escaped to \uXXXX,
+        # the form the database converter wrote, so identical text compares equal.
+        "footnotes": json.dumps(verse.footnotes or []),
         "human_verified": human_verified,
+        "created_at": now,
         "updated_at": now,
     }
 
 
-async def import_usfm_to_mongodb(
+async def import_usfm_file(
     filepath: Path | str,
     language_code: str = "english",
     language_name: str | None = None,
-    batch_size: int = 500,
-    connector=None,
     human_verified: bool = False,
+    db_path: Path | None = None,
 ) -> ImportResult:
     """
-    Import a single USFM file into MongoDB.
+    Import a single USFM file into ``bible_texts``.
 
     Args:
         filepath: Path to USFM file
         language_code: Target language code (default: "english")
         language_name: Display name for the language (optional)
-        batch_size: Number of documents per batch operation
-        connector: Optional MongoDBConnector instance (creates new if None)
+        human_verified: Stored on every imported verse
+        db_path: Database file; the default database when None
 
     Returns:
-        ImportResult with statistics
+        ImportResult with statistics. A parse rejection goes into ``errors``
+        only. A failed database write goes into ``errors`` and ``failed_files``
+        and leaves nothing of the file in the database.
     """
-    # Import here to avoid circular imports
-    from db_connector.connection import MongoDBConnector
-
     filepath = Path(filepath)
     result = ImportResult()
 
-    # Parse the USFM file
     parse_result = parse_usfm_file(filepath)
     if not parse_result.verses:
         result.errors.extend(parse_result.errors)
@@ -111,102 +150,67 @@ async def import_usfm_to_mongodb(
             result.errors.append(f"No verses parsed from {filepath}")
         return result
 
-    result.books_processed = parse_result.books_parsed
-
-    # Determine if we should manage the connection
-    manage_connection = connector is None
+    logger.info(f"Importing {len(parse_result.verses)} verses to bible_texts")
 
     try:
-        if manage_connection:
-            connector = MongoDBConnector()
-            await connector.connect()
-
-        db = connector.get_database()
-        collection = db[BIBLE_TEXTS_COLLECTION]
-
-        logger.info(f"Importing {len(parse_result.verses)} verses to {BIBLE_TEXTS_COLLECTION}")
-
-        # Process in batches
-        for i in range(0, len(parse_result.verses), batch_size):
-            batch = parse_result.verses[i : i + batch_size]
-            operations = []
-
-            for verse in batch:
-                doc = _verse_to_document(
-                    verse, language_code, language_name, human_verified=human_verified
-                )
-
-                # Use upsert to handle existing documents
-                filter_doc = {
-                    "language_code": language_code,
-                    "book_code": verse.book_code,
-                    "chapter": verse.chapter,
-                    "verse": verse.verse,
-                }
-
-                # Build update operation
-                update_doc = {
-                    "$set": doc,
-                    "$setOnInsert": {"created_at": datetime.now(UTC)},
-                }
-
-                operations.append({"filter": filter_doc, "update": update_doc, "upsert": True})
-
-            # Execute batch with bulk_write using UpdateOne
-            from pymongo import UpdateOne
-
-            bulk_operations = [
-                UpdateOne(op["filter"], op["update"], upsert=op["upsert"]) for op in operations
-            ]
-
-            bulk_result = await collection.bulk_write(bulk_operations, ordered=False)
-
-            result.verses_imported += bulk_result.upserted_count
-            result.verses_updated += bulk_result.modified_count
-
-            logger.debug(
-                f"Batch {i // batch_size + 1}: {bulk_result.upserted_count} inserted, {bulk_result.modified_count} updated"
+        now = utc_now_iso()
+        rows = [
+            _verse_to_row(
+                verse, language_code, language_name, human_verified=human_verified, now=now
             )
+            for verse in parse_result.verses
+        ]
 
-        logger.info(
-            f"Import complete: {result.verses_imported} inserted, {result.verses_updated} updated"
-        )
+        def write(conn) -> int:
+            # executemany cannot return RETURNING rows and, for an upsert, its
+            # rowcount includes updated rows, so count the language's rows around it.
+            count_sql = "SELECT COUNT(*) FROM bible_texts WHERE language_code = ?"
+            before = conn.execute(count_sql, (language_code,)).fetchone()[0]
+            conn.executemany(_UPSERT_VERSE_SQL, rows)
+            return conn.execute(count_sql, (language_code,)).fetchone()[0] - before
 
+        inserted = await run_db(write, db_path, write=True)
     except Exception as e:
-        error_msg = f"MongoDB import error: {e}"
+        error_msg = f"Database import error: {e}"
         logger.error(error_msg)
         result.errors.append(error_msg)
-    finally:
-        if manage_connection and connector:
-            await connector.disconnect()
+        result.failed_files.append(str(filepath))
+        return result
 
+    result.books_processed = parse_result.books_parsed
+    result.verses_imported = inserted
+    # A verse repeated inside the file counts as updated: it was written over.
+    result.verses_updated = len(rows) - inserted
+    logger.info(
+        f"Import complete: {result.verses_imported} inserted, {result.verses_updated} updated"
+    )
     return result
 
 
-async def import_usfm_directory_to_mongodb(
+async def import_usfm_directory(
     dirpath: Path | str,
     language_code: str = "english",
     language_name: str | None = None,
-    batch_size: int = 500,
     pattern: str | None = None,
     human_verified: bool = False,
+    db_path: Path | None = None,
 ) -> ImportResult:
     """
-    Import all USFM files from a directory into MongoDB.
+    Import all USFM files from a directory into ``bible_texts``.
+
+    Each file is its own transaction; a file that fails does not stop the rest.
 
     Args:
         dirpath: Path to directory containing USFM files
         language_code: Target language code (default: "english")
         language_name: Display name for the language (optional)
-        batch_size: Number of documents per batch operation
         pattern: Glob pattern for USFM files. If None, auto-detects (*.usfm, *.SFM, etc.)
+        human_verified: Stored on every imported verse
+        db_path: Database file; the default database when None
 
     Returns:
         ImportResult with combined statistics
     """
-    # Import here to avoid circular imports
-    from db_connector.connection import MongoDBConnector
-
     dirpath = Path(dirpath)
     result = ImportResult()
 
@@ -232,142 +236,98 @@ async def import_usfm_directory_to_mongodb(
 
     logger.info(f"Found {len(usfm_files)} USFM files to import")
 
-    # Use single connection for all files
-    connector = MongoDBConnector()
+    for usfm_file in usfm_files:
+        logger.info(f"Processing: {usfm_file.name}")
 
-    try:
-        await connector.connect()
-
-        for usfm_file in usfm_files:
-            logger.info(f"Processing: {usfm_file.name}")
-
-            file_result = await import_usfm_to_mongodb(
-                usfm_file,
-                language_code=language_code,
-                language_name=language_name,
-                batch_size=batch_size,
-                connector=connector,
-                human_verified=human_verified,
-            )
-
-            result.verses_imported += file_result.verses_imported
-            result.verses_updated += file_result.verses_updated
-            result.books_processed += file_result.books_processed
-            result.errors.extend(file_result.errors)
-
-        logger.info(
-            f"Directory import complete: {result.books_processed} books, "
-            f"{result.verses_imported} inserted, {result.verses_updated} updated"
+        file_result = await import_usfm_file(
+            usfm_file,
+            language_code=language_code,
+            language_name=language_name,
+            human_verified=human_verified,
+            db_path=db_path,
         )
 
-    except Exception as e:
-        error_msg = f"Directory import error: {e}"
-        logger.error(error_msg)
-        result.errors.append(error_msg)
-    finally:
-        await connector.disconnect()
+        result.verses_imported += file_result.verses_imported
+        result.verses_updated += file_result.verses_updated
+        result.books_processed += file_result.books_processed
+        result.errors.extend(file_result.errors)
+        result.failed_files.extend(file_result.failed_files)
 
+    logger.info(
+        f"Directory import complete: {result.books_processed} books, "
+        f"{result.verses_imported} inserted, {result.verses_updated} updated"
+    )
     return result
 
 
-async def sync_bible_books_from_texts(language_code: str, connector=None) -> int:
+async def sync_bible_books_from_texts(language_code: str, db_path: Path | None = None) -> int:
     """
     Create or update bible_books entries from bible_texts data.
 
     Runs after a USFM or HTML import to ensure bible_books has correct
     total_chapters, total_verses, and metadata for every imported book.
-    Uses upsert — safe to call multiple times.
+    Safe to call multiple times: an existing row keeps its id, ``created_at``
+    and any metadata key this function does not write.
+
+    Raises on a database failure, as the callers (import routes) handle it as
+    a warning.
+
+    Args:
+        language_code: Language whose books are rebuilt
+        db_path: Database file; the default database when None
 
     Returns number of books upserted.
     """
-    from db_connector.connection import MongoDBConnector
     from utils.usfm_parser.usfm_book_codes import (
         BOOK_CODE_TO_USFM,
         USFM_BOOK_DATA,
         get_all_book_codes,
     )
 
-    manage_connection = connector is None
-    books_synced = 0
-
-    try:
-        if manage_connection:
-            connector = MongoDBConnector()
-            await connector.connect()
-
-        db = connector.get_database()
-        texts = db[BIBLE_TEXTS_COLLECTION]
-        books = db[BIBLE_BOOKS_COLLECTION]
-
-        pipeline = [
-            {"$match": {"language_code": language_code}},
-            {
-                "$group": {
-                    "_id": {"book_code": "$book_code", "chapter": "$chapter"},
-                    "verse_count": {"$sum": 1},
-                }
-            },
-            {
-                "$group": {
-                    "_id": "$_id.book_code",
-                    "chapters": {
-                        "$push": {"chapter": "$_id.chapter", "verse_count": "$verse_count"}
-                    },
-                    "total_verses": {"$sum": "$verse_count"},
-                }
-            },
-        ]
-
+    def sync(conn) -> int:
         canonical_order_list = get_all_book_codes()
         order_map = {code: i + 1 for i, code in enumerate(canonical_order_list)}
 
-        async for doc in texts.aggregate(pipeline):
-            book_code = doc["_id"]
-            # $push does not guarantee element order, so sort by chapter here.
-            chapters = sorted(doc["chapters"], key=lambda c: c["chapter"])
-            total_chapters = len(chapters)
-            total_verses = doc["total_verses"]
+        chapter_rows = conn.execute(
+            "SELECT book_code, chapter, COUNT(*) FROM bible_texts "
+            "WHERE language_code = ? GROUP BY book_code, chapter ORDER BY book_code, chapter",
+            (language_code,),
+        ).fetchall()
 
+        chapters_by_book: dict[str, list[dict]] = {}
+        for book_code, chapter, verse_count in chapter_rows:
+            chapters_by_book.setdefault(book_code, []).append(
+                {"chapter": chapter, "verse_count": verse_count}
+            )
+
+        now = utc_now_iso()
+        book_rows = []
+        for book_code, chapters in chapters_by_book.items():
             usfm_code = BOOK_CODE_TO_USFM.get(book_code, "")
             usfm_entry = USFM_BOOK_DATA.get(usfm_code)
-            book_name = usfm_entry[1] if usfm_entry else book_code
             canonical_pos = order_map.get(book_code, 999)
-            testament = "old" if canonical_pos <= 39 else "new"
-
-            await books.update_one(
-                {
-                    "language_code": language_code,
-                    "book_code": book_code,
+            document = {
+                "language_code": language_code,
+                "book_code": book_code,
+                "book_name": usfm_entry[1] if usfm_entry else book_code,
+                "total_chapters": len(chapters),
+                "total_verses": sum(c["verse_count"] for c in chapters),
+                "chapters": chapters,
+                "translation_status": "imported",
+                "created_at": now,
+                "updated_at": now,
+                "metadata": {
+                    "testament": "old" if canonical_pos <= 39 else "new",
+                    "canonical_order": canonical_pos,
                 },
-                {
-                    "$set": {
-                        "book_name": book_name,
-                        "total_chapters": total_chapters,
-                        "total_verses": total_verses,
-                        "chapters": chapters,
-                        "translation_status": "imported",
-                        "metadata.testament": testament,
-                        "metadata.canonical_order": canonical_pos,
-                        "updated_at": datetime.now(UTC),
-                    },
-                    "$setOnInsert": {
-                        "language_code": language_code,
-                        "book_code": book_code,
-                        "created_at": datetime.now(UTC),
-                    },
-                },
-                upsert=True,
-            )
-            books_synced += 1
+            }
+            book_rows.append((str(uuid.uuid4()), json.dumps(document)))
 
-        logger.info(f"Synced {books_synced} bible_books entries for {language_code}")
+        conn.executemany(_UPSERT_BOOK_SQL, book_rows)
+        return len(book_rows)
 
-    except Exception as e:
-        logger.error(f"Error syncing bible_books for {language_code}: {e}")
-    finally:
-        if manage_connection and connector:
-            await connector.disconnect()
-
+    books_synced = await run_db(sync, db_path, write=True)
+    logger.info(f"Synced {books_synced} bible_books entries for {language_code}")
     return books_synced
 
 
@@ -387,19 +347,19 @@ if __name__ == "__main__":
         path = Path(sys.argv[1])
         language_code = sys.argv[2] if len(sys.argv) > 2 else "english"
 
-        print("Importing USFM data to MongoDB")
+        print("Importing USFM data to the database")
         print(f"  Path: {path}")
         print(f"  Language: {language_code}")
         print("-" * 50)
 
         # One-shot CLI: nothing else shares the event loop, so the stat calls are harmless.
         if path.is_file():  # noqa: ASYNC240
-            result = await import_usfm_to_mongodb(
+            result = await import_usfm_file(
                 path,
                 language_code=language_code,
             )
         elif path.is_dir():  # noqa: ASYNC240
-            result = await import_usfm_directory_to_mongodb(
+            result = await import_usfm_directory(
                 path,
                 language_code=language_code,
             )

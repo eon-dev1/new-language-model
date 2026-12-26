@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 # Async stub for propose_verse_translation.
 # write tool is short-circuited before call_tool in run_tool_loop.
 # Must be awaitable for any theoretical edge-case resume paths.
-async def _propose_verse_translation_stub(db, **kwargs):
+async def _propose_verse_translation_stub(**kwargs):
     return kwargs
 
 
@@ -221,7 +221,7 @@ _TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "get_dictionary_entry",
-        "description": "Get a specific dictionary entry by word (exact match). Returns definition, part of speech, and examples.",
+        "description": "Get a specific dictionary entry by word (case and surrounding spaces are ignored). Returns definition, part of speech, and examples.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -231,7 +231,7 @@ _TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "word": {
                     "type": "string",
-                    "description": "Word to look up (exact match)",
+                    "description": "Word to look up (case and surrounding spaces are ignored)",
                 },
             },
             "required": ["language_code", "word"],
@@ -635,14 +635,13 @@ def get_tools(readonly: bool = True, translation_only: bool = False) -> list[dic
     return tools
 
 
-async def call_tool(name: str, args: dict[str, Any], db) -> dict[str, Any]:
+async def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """
     Dispatch a tool call by name.
 
     Args:
         name: Tool name (must match a key in _TOOL_FUNCTIONS)
-        args: Tool arguments (passed as kwargs to the function, after db)
-        db: MongoDBConnector instance
+        args: Tool arguments (passed as kwargs to the function)
 
     Returns:
         Tool result dict
@@ -660,13 +659,13 @@ async def call_tool(name: str, args: dict[str, Any], db) -> dict[str, Any]:
     # Log arg *keys* only, not values: this is the single dispatch point for every
     # in-app tool call, and values can be arbitrarily large model output. Keys are what
     # diagnose an argument-shape mismatch (a model inventing a parameter binds straight
-    # through `func(db, **args)` and raises TypeError with no other trace).
+    # through `func(**args)` and raises TypeError with no other trace).
     logger.info(
         f"call_tool dispatch name={name!r} write={is_write_tool(name)} "
         f"arg_keys={sorted(args.keys())}"
     )
 
-    result = await func(db, **args)
+    result = await func(**args)
 
     if isinstance(result, dict) and "error" in result:
         err = result["error"]

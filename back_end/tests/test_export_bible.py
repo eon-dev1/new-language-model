@@ -1,7 +1,7 @@
 # tests/test_export_bible.py
 """Pure function tests for USFM export logic.
 
-No MongoDB, no async, no fixtures required.
+No database, no async, no fixtures required.
 Tests _build_usfm_content and _BOOK_EXPORT_MAP directly.
 """
 

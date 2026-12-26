@@ -6,10 +6,7 @@ requires-python = ">=3.14.10"
 dependencies = [
     "fastapi==0.136.0",
     "uvicorn[standard]==0.44.0",
-    "motor==3.7.1",
-    "pymongo==4.19.0",
     "pydantic==2.13.2",
-    "pydantic-settings==2.15.0",
     "anthropic==0.96.0",
     "mcp==1.30.0",
     "pytest==9.0.3",
@@ -49,13 +46,11 @@ ignore = [
 extend-immutable-calls = ["fastapi.Depends", "fastapi.Body"]
 
 [tool.ruff.lint.per-file-ignores]
-"back_end/tests/**" = ["S", "DTZ001", "PT011", "ASYNC109"]  # naive datetimes match BSON; test fakes take `timeout`
+"back_end/tests/**" = ["S", "DTZ001", "PT011", "ASYNC109"]  # naive datetimes in fixtures; test fakes take `timeout`
 "back_end/tests/conftest.py" = ["E402"]                      # imports follow environment setup
 "back_end/main.py" = ["E402"]
 "back_end/mcp_server/server.py" = ["E402", "T20"]
-"back_end/db_connector/setup_auth.py" = ["T20"]              # CLI output
 "back_end/utils/usfm_parser/**" = ["T20"]
-"back_end/utils/schema_enforcer/cli.py" = ["T20"]
 "back_end/utils/bible_generator/**" = ["T20"]
 "back_end/utils/*/builder.py" = ["T20"]
 "ci/**" = ["T20"]

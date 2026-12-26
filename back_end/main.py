@@ -1,6 +1,5 @@
 # main.py
 
-import asyncio
 import logging
 import os
 import uuid
@@ -8,12 +7,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from pymongo.errors import ConnectionFailure, OperationFailure, ServerSelectionTimeoutError
 
-from db_connector.auth_probe import AuthEnforcementError, verify_auth_enforced
-from db_connector.connection import get_mongodb_connector
+from db_connector.sqlite_connection import run_db
+from db_connector.sqlite_schema import initialize_database
 from shared.logging_setup import install_logging, request_id_var
-from utils.schema_enforcer.enforcer import SchemaEnforcer
 
 FAST_API_PORT = int(os.getenv("FAST_API_PORT", "8221"))
 
@@ -21,61 +18,16 @@ install_logging()
 
 logger = logging.getLogger(__name__)
 
-# Exceeding this is fatal, so it errs generous: covers the 5s
-# serverSelectionTimeoutMS plus overhead for one connection and one command.
-AUTH_BUDGET_S = 6
-# Exceeding this is non-fatal, so it errs tight: schema enforcement measures
-# at ~0.1s warm against the real dbpath.
-ENFORCE_BUDGET_S = 15
-# INV: 2 * AUTH_BUDGET_S + ENFORCE_BUDGET_S < backend-manager.ts's
-# MAX_RETRIES(30) * RETRY_INTERVAL(1s) = 30 — see test_auth_budget_invariant.py.
-
-MIGRATION_MESSAGE = (
-    "MongoDB now requires authentication, but ~/.nlm/mongodb_credentials.env has no\n"
-    "password. Your data is intact — this only affects access. To create a credential:\n"
-    "\n"
-    "  cd back_end && uv run python -m db_connector.setup_auth\n"
-    "\n"
-    "(or activate the repo-root .venv and run: python -m db_connector.setup_auth)"
-)
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Auth gate — two propositions, both fatal:
-    #   (a) does mongod enforce auth at all?      (anonymous probe)
-    #   (b) does OUR stored credential work?      (authenticated connect)
-    # A timeout here means the verdict is UNKNOWN, and unknown must fail closed.
-    # Do NOT widen these except clauses — asyncio.TimeoutError is builtins.TimeoutError
-    # ⊂ OSError ⊂ Exception, so a bare `except Exception` silently swallows the verdict
-    # and the server binds with auth possibly off.
-    connector = None
-    try:
-        await asyncio.wait_for(asyncio.to_thread(verify_auth_enforced), AUTH_BUDGET_S)
-        connector = await asyncio.wait_for(get_mongodb_connector(), AUTH_BUDGET_S)
-    except AuthEnforcementError:
-        raise  # fatal — no HTTP server binds
-    except TimeoutError as e:
-        raise AuthEnforcementError("auth verification did not reach a verdict") from e
-    except OperationFailure as e:
-        if e.code in (13, 18):  # our credential is absent/stale
-            raise AuthEnforcementError(MIGRATION_MESSAGE) from e
-        raise  # unknown auth code — fail closed
-    except ConnectionFailure, ServerSelectionTimeoutError:
-        pass  # mongod down — existing path, connector stays None
-
-    # Anything not named above propagates and is fatal — by design, not by
-    # omission: an import error, a driver bug, a malformed URI — none of
-    # those are the exceptions above, so they escape and no server binds.
-
-    if connector is not None:
-        try:
-            report = await asyncio.wait_for(
-                SchemaEnforcer(connector, dry_run=False).enforce(), ENFORCE_BUDGET_S
-            )
-            logger.info(report.summary())
-        except Exception as e:  # schema enforcement genuinely is non-fatal
-            logger.error(f"schema enforcement failed at startup (non-fatal): {e}")
+    # Create the SQLite schema and seed required rows (idempotent). A failure is
+    # fatal: without tables every data route fails, so no server should bind.
+    # That includes a PermissionError from locking down ~/.nlm (e.g. a directory
+    # left owned by root after a sudo run). No asyncio.wait_for: a cancelled
+    # run_db may or may not have committed, and run_db already bounds its lock
+    # waits with BUSY_TIMEOUT_MS.
+    await run_db(initialize_database, write=True)
     yield
 
 

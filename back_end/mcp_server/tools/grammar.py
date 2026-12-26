@@ -4,24 +4,33 @@ Grammar tools for MCP server.
 Tools:
 - list_grammar_categories: List all 5 categories with content status
 - get_grammar_category: Get specific category content
-- update_grammar_category: Update category using $set
+- update_grammar_category: Update the supplied fields of one category
 
 Note: Grammar uses nested categories{} pattern.
 One doc per language with 5 categories:
 phonology, morphology, syntax, semantics, discourse
+
+Documents live in the ``grammar_systems`` SQLite table as one JSON document per
+language. An update reads the document, changes it in Python and writes it back
+inside the one ``run_db`` call that read it, so concurrent updates to different
+categories cannot lose each other's changes.
 """
 
-from datetime import UTC, datetime
+import json
+import sqlite3
+import uuid
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from db_connector.sqlite_connection import run_db
 from mcp_server.tools.base import (
     ToolError,
     error_response,
     success_response,
     validate_language,
 )
+from shared.storage_conventions import utc_now_iso
 
 
 class GrammarUpdateInput(BaseModel):
@@ -35,13 +44,8 @@ class GrammarUpdateInput(BaseModel):
     subcategories: list[dict] | None = Field(None, max_length=30)
 
 
-# Valid grammar category names
-VALID_CATEGORIES = frozenset(["phonology", "morphology", "syntax", "semantics", "discourse"])
-
-# Valid fields within a category
-VALID_CATEGORY_FIELDS = frozenset(
-    ["description", "subcategories", "notes", "examples", "human_verified", "ai_confidence"]
-)
+# Valid grammar category names, in the order they are listed.
+VALID_CATEGORIES = ("phonology", "morphology", "syntax", "semantics", "discourse")
 
 
 def _validate_category_name(category: str) -> None:
@@ -71,27 +75,37 @@ def _has_content(category_data: dict) -> bool:
     return bool(category_data.get("examples"))
 
 
-async def _get_grammar_doc(db, language_code: str) -> dict | None:
+def _read_grammar_row(conn: sqlite3.Connection, language_code: str) -> tuple[str, dict] | None:
+    """Return ``(row id, document)`` for the language, or None when it has no grammar."""
+    row = conn.execute(
+        "SELECT id, data FROM grammar_systems WHERE language_code = ?", (language_code,)
+    ).fetchone()
+    return None if row is None else (row[0], json.loads(row[1]))
+
+
+async def _get_grammar_doc(language_code: str) -> dict | None:
     """
-    Get grammar system document for a language.
+    Get the grammar system document for a language.
 
     Args:
-        db: MongoDBConnector instance
-        language_code: Language code
+        language_code: Language code (lowercased here, as codes are stored)
 
     Returns:
         Grammar system document or None
     """
-    grammar_systems = db.get_collection("grammar_systems")
-    return await grammar_systems.find_one({"language_code": language_code.lower()})
+
+    def read(conn: sqlite3.Connection) -> dict | None:
+        found = _read_grammar_row(conn, language_code.lower())
+        return None if found is None else found[1]
+
+    return await run_db(read)
 
 
-async def list_grammar_categories(db, language_code: str) -> dict[str, Any]:
+async def list_grammar_categories(language_code: str) -> dict[str, Any]:
     """
     List all grammar categories with content status.
 
     Args:
-        db: MongoDBConnector instance
         language_code: Language to get categories for
 
     Returns:
@@ -102,12 +116,12 @@ async def list_grammar_categories(db, language_code: str) -> dict[str, Any]:
     """
     # Validate language exists
     try:
-        await validate_language(db, language_code)
+        await validate_language(language_code)
     except ToolError as e:
         return error_response(e)
 
     # Get grammar document
-    doc = await _get_grammar_doc(db, language_code)
+    doc = await _get_grammar_doc(language_code)
 
     if doc is None:
         return success_response({"categories": [], "count": 0})
@@ -129,7 +143,6 @@ async def list_grammar_categories(db, language_code: str) -> dict[str, Any]:
 
 
 async def get_grammar_category(
-    db,
     language_code: str,
     category: str,
 ) -> dict[str, Any]:
@@ -137,7 +150,6 @@ async def get_grammar_category(
     Get specific grammar category content.
 
     Args:
-        db: MongoDBConnector instance
         language_code: Language to get category for
         category: Category name (phonology, morphology, syntax, semantics, discourse)
 
@@ -146,7 +158,7 @@ async def get_grammar_category(
     """
     # Validate language exists
     try:
-        await validate_language(db, language_code)
+        await validate_language(language_code)
     except ToolError as e:
         return error_response(e)
 
@@ -157,7 +169,7 @@ async def get_grammar_category(
         return error_response(e)
 
     # Get grammar document
-    doc = await _get_grammar_doc(db, language_code)
+    doc = await _get_grammar_doc(language_code)
 
     if doc is None:
         return error_response(
@@ -182,7 +194,6 @@ async def get_grammar_category(
 
 
 async def update_grammar_category(
-    db,
     language_code: str,
     category: str,
     content: dict[str, Any],
@@ -191,7 +202,6 @@ async def update_grammar_category(
     Update grammar category content.
 
     Args:
-        db: MongoDBConnector instance
         language_code: Target language
         category: Category name to update
         content: Fields to update (description, subcategories, notes, examples)
@@ -201,7 +211,7 @@ async def update_grammar_category(
     """
     # Validate language exists
     try:
-        await validate_language(db, language_code)
+        await validate_language(language_code)
     except ToolError as e:
         return error_response(e)
 
@@ -224,49 +234,49 @@ async def update_grammar_category(
             )
         )
 
-    grammar_systems = db.get_collection("grammar_systems")
-    now = datetime.now(UTC)
+    stored_code = language_code.lower()
+    now = utc_now_iso()
 
-    # Get existing document
-    doc = await _get_grammar_doc(db, language_code)
+    def write(conn: sqlite3.Connection) -> None:
+        found = _read_grammar_row(conn, stored_code)
 
-    if doc is None:
-        # Create new grammar system with this category
-        empty_category = {
-            "description": "",
-            "subcategories": [],
-            "notes": [],
-            "examples": [],
-        }
+        if found is None:
+            # Create a new grammar system with all 5 categories, populating the
+            # one being updated.
+            empty_category = {
+                "description": "",
+                "subcategories": [],
+                "notes": [],
+                "examples": [],
+            }
+            categories = {}
+            for cat_name in VALID_CATEGORIES:
+                if cat_name == category:
+                    categories[cat_name] = {**empty_category, **content, "updated_at": now}
+                else:
+                    categories[cat_name] = {**empty_category}
+            new_doc = {
+                "language_code": stored_code,
+                "categories": categories,
+                "created_at": now,
+            }
+            conn.execute(
+                "INSERT INTO grammar_systems (id, data) VALUES (?, ?)",
+                (str(uuid.uuid4()), json.dumps(new_doc, ensure_ascii=False)),
+            )
+            return
 
-        # Build categories with all 5, populating the one being updated
-        categories = {}
-        for cat_name in VALID_CATEGORIES:
-            if cat_name == category:
-                # Filter content to valid fields only
-                filtered = {k: v for k, v in content.items() if k in VALID_CATEGORY_FIELDS}
-                categories[cat_name] = {**empty_category, **filtered, "updated_at": now}
-            else:
-                categories[cat_name] = {**empty_category}
+        row_id, doc = found
+        # Only the supplied fields change (content has passed GrammarUpdateInput,
+        # which forbids any other key). A category the document lacks is created.
+        target = doc.setdefault("categories", {}).setdefault(category, {})
+        target.update(content)
+        target["updated_at"] = now
+        conn.execute(
+            "UPDATE grammar_systems SET data = ? WHERE id = ?",
+            (json.dumps(doc, ensure_ascii=False), row_id),
+        )
 
-        new_doc = {
-            "language_code": language_code.lower(),
-            "categories": categories,
-            "created_at": now,
-        }
-        await grammar_systems.insert_one(new_doc)
+    await run_db(write, write=True)
 
-        return success_response({"success": True, "updated_at": now.isoformat()})
-
-    # Build $set operations for partial update
-    update_ops = {}
-    for field, value in content.items():
-        if field in VALID_CATEGORY_FIELDS:
-            update_ops[f"categories.{category}.{field}"] = value
-
-    # Always update timestamp
-    update_ops[f"categories.{category}.updated_at"] = now
-
-    await grammar_systems.update_one({"_id": doc["_id"]}, {"$set": update_ops})
-
-    return success_response({"success": True, "updated_at": now.isoformat()})
+    return success_response({"success": True, "updated_at": now})

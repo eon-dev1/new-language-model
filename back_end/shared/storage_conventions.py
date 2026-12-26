@@ -2,9 +2,6 @@
 """
 Canonical stored forms for values whose comparison rules SQL cannot enforce.
 
-Not wired into the database layer yet. The word-index tokenizer is the only
-importer today.
-
 SQLite's ``lower()`` is ASCII-only and SQLite has no Unicode normalization, so
 case-insensitive and normalization-insensitive behavior must be produced in
 Python before a value is written or compared. Every writer and every lookup
@@ -91,10 +88,9 @@ def to_utc_iso(moment: datetime) -> str:
 
     Raises ``ValueError`` for a naive datetime: it has no defined instant, and
     ``astimezone`` would silently interpret it as local time. Values known to
-    be UTC but read back naive (pymongo's default) must have
-    ``tzinfo=timezone.utc`` attached by the caller. "Naive" uses Python's
-    definition, ``utcoffset() is None``, which also covers a tzinfo that
-    reports no offset.
+    be UTC but read back naive must have ``tzinfo=timezone.utc`` attached by the
+    caller. "Naive" uses Python's definition, ``utcoffset() is None``, which also
+    covers a tzinfo that reports no offset.
     """
     if moment.utcoffset() is None:
         raise ValueError(f"naive datetime has no defined instant: {moment!r}")

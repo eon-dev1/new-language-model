@@ -2,7 +2,9 @@
 """
 SQLite connection helper.
 
-Not wired into the app yet: no route, tool, or util imports this module.
+The backend's lifespan and the MCP server's startup call ``run_db`` with
+``initialize_database`` (from ``sqlite_schema``) to create the schema and seed
+required rows.
 
 A ``sqlite3.Connection`` is pinned to the OS thread that created it, and
 ``asyncio.to_thread`` dispatches onto a shared, multi-worker pool — so a
@@ -180,7 +182,7 @@ async def run_db[T](
     - One call is one transaction. Anything that must be atomic has to happen
       inside one ``write=True`` call — including read-then-write logic (a
       duplicate check followed by an insert) and pairs of related writes (e.g.
-      a tool's write together with clearing ``pending_tool_call``).
+      a message insert together with the update of its conversation's counter).
     - Keep write calls short. Do expensive computation (tokenizing, counting,
       parsing) before the ``write=True`` call, so the lock is held only for the
       writes; other writers give up after ``BUSY_TIMEOUT_MS``.

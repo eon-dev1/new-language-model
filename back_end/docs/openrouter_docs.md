@@ -51,7 +51,7 @@ The Anthropic SDK's `betas=[...]` argument emits the header as bare **`anthropic
 
 **Confirmed by live test (2026-06-07).** A 2-turn tool loop through OpenRouter (`anthropic/claude-sonnet-4.6`) showed: with `betas=` only (the bare `anthropic-beta` header), the model thinks on turn 1 but **not** after a tool result — interleaved thinking is silently inactive. Adding `extra_headers={"x-anthropic-beta": "interleaved-thinking-2025-05-14"}` restores thinking after tool results. The bare header is **ignored, not rejected**, so sending both is safe. Thinking-block signatures round-trip without error in all cases.
 
-**Fix for NLM:** on the OpenRouter path in `llm_provider.py`, send `extra_headers={"x-anthropic-beta": "interleaved-thinking-2025-05-14"}` (keep or drop the existing `betas=` — it's a harmless no-op over OpenRouter). Basic `thinking` works without the header; only *interleaving across tool calls* depends on it.
+**Current behaviour:** when thinking is enabled on the OpenRouter path, `utils/llm_provider.py` sends `extra_headers={"x-anthropic-beta": "interleaved-thinking-2025-05-14"}` alongside `betas=`. Basic `thinking` works without the header; only *interleaving across tool calls* depends on it.
 
 Note: `OpenRouter manages prompt caching and extended context automatically based on model capabilities` — those do not require a beta header. Only interleaved-thinking / fine-grained-streaming / structured-outputs need the explicit `x-anthropic-beta` header.
 
@@ -84,7 +84,7 @@ OpenRouter provides a cross-provider `reasoning` parameter on the OpenAI endpoin
 {"reasoning": {"max_tokens": 8000}}      // explicit budget
 ```
 
-This works for both Anthropic and Qwen models on the OpenAI endpoint, but NLM currently uses the Anthropic SDK (Anthropic-compatible endpoint).
+This works for both Anthropic and Qwen models on the OpenAI endpoint, but NLM uses it only through the OpenAI-compatible provider (`utils/openai_provider.py`) for Qwen models; other models go through the Anthropic SDK (Anthropic-compatible endpoint).
 
 ## Prompt Caching
 

@@ -232,9 +232,8 @@ class ProviderConfigError(ValueError):
 
     A distinct type so route handlers can surface these messages to the user
     verbatim without also catching unrelated ValueErrors. Notably, pydantic's
-    ValidationError is a ValueError subclass, and MongoDBSettings validation
-    failures stringify the rejected connection URI — username in full, password
-    at least in part.
+    ValidationError is a ValueError subclass, and its message can echo the
+    rejected input, credentials included.
     Subclasses ValueError so existing callers and tests keep working.
     """
 

@@ -13,18 +13,16 @@ Used by:
 import asyncio
 import json
 import logging
+import sqlite3
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
 from typing import Any
 
-from bson import ObjectId
-
+from db_connector.sqlite_connection import run_db
 from shared.chat_config import load_config
+from shared.storage_conventions import utc_now_iso
 from shared.tool_registry import call_tool, is_write_tool
 
 logger = logging.getLogger(__name__)
-
-CONVERSATIONS_COLLECTION = "chat_conversations"
 
 # --- Context budget constants ---
 MAX_TOOL_RESULT_CHARS = 25_000
@@ -66,7 +64,6 @@ async def run_tool_loop(
     messages: list[dict],
     system: str,
     tools: list[dict],
-    db,
     conversation_id: str | None = None,
     context_window: int = 200_000,
     thinking_enabled: bool = False,
@@ -153,7 +150,6 @@ async def run_tool_loop(
         if not tool_calls:
             if conversation_id and full_response_text:
                 await _append_message(
-                    db,
                     conversation_id,
                     "assistant",
                     full_response_text,
@@ -175,7 +171,6 @@ async def run_tool_loop(
             full_response_text += msg
             if conversation_id:
                 await _append_message(
-                    db,
                     conversation_id,
                     "assistant",
                     full_response_text,
@@ -192,7 +187,6 @@ async def run_tool_loop(
             full_response_text += msg
             if conversation_id:
                 await _append_message(
-                    db,
                     conversation_id,
                     "assistant",
                     full_response_text,
@@ -209,7 +203,6 @@ async def run_tool_loop(
             full_response_text += msg
             if conversation_id:
                 await _append_message(
-                    db,
                     conversation_id,
                     "assistant",
                     full_response_text,
@@ -256,7 +249,7 @@ async def run_tool_loop(
 
             # Execute read tools regardless of position
             try:
-                result = await call_tool(name, tc["input"], db)
+                result = await call_tool(name, tc["input"])
                 result_str = _truncate_tool_result(json.dumps(result, default=str))
                 _preview = result_str[:500]
                 yield f"data: {json.dumps({'type': 'tool_result', 'name': name, 'preview': _preview})}\n\n"
@@ -288,7 +281,6 @@ async def run_tool_loop(
 
             if conversation_id:
                 await _save_pending_tool_call(
-                    db,
                     conversation_id,
                     messages,
                     pending_write,
@@ -306,7 +298,6 @@ async def run_tool_loop(
 
 
 async def _save_pending_tool_call(
-    db,
     conversation_id: str,
     messages: list[dict],
     tool_call: dict,
@@ -315,58 +306,77 @@ async def _save_pending_tool_call(
 ) -> None:
     """Save conversation state so a paused write-tool stream can be resumed."""
     try:
-        coll = db.get_collection(CONVERSATIONS_COLLECTION)
         pending_data: dict[str, Any] = {
             "call_id": tool_call["id"],
             "tool_name": tool_call["name"],
             "input": tool_call["input"],
             "messages_snapshot": messages,  # Anthropic-format
             "thinking_enabled": thinking_enabled,
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": utc_now_iso(),
         }
         if system_prompt:
             pending_data["system_prompt"] = system_prompt
-        await coll.update_one(
-            {"_id": ObjectId(conversation_id)},
-            {
-                "$set": {
-                    "pending_tool_call": pending_data,
-                    "updated_at": datetime.now(UTC).isoformat(),
-                }
-            },
-        )
+        # The snapshot can be tens of kilobytes; it is serialized before the write
+        # transaction opens so the lock is held only for the UPDATE.
+        pending_json = json.dumps(pending_data)
+        parameters = {
+            "id": conversation_id,
+            "pending": pending_json,
+            "timestamp": utc_now_iso(),
+        }
+
+        def save(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                "UPDATE chat_conversations "
+                "SET pending_tool_call = :pending, updated_at = :timestamp WHERE id = :id",
+                parameters,
+            )
+
+        await run_db(save, write=True)
     except Exception as e:
-        logger.warning(f"Failed to save pending tool call: {e}")
+        logger.warning(
+            f"Failed to save pending tool call for conversation {conversation_id!r}: {e}"
+        )
 
 
 async def _append_message(
-    db,
     conversation_id: str,
     role: str,
     content: str,
     tool_calls: list[str] | None = None,
     thinking_content: str | None = None,
 ) -> None:
-    """Append a message to a conversation and update metadata."""
+    """Append a message to a conversation and update its counter and timestamp."""
     try:
-        coll = db.get_collection(CONVERSATIONS_COLLECTION)
-        msg: dict[str, Any] = {
+        parameters = {
+            "id": conversation_id,
             "role": role,
             "content": content,
-            "timestamp": datetime.now(UTC).isoformat(),
+            "timestamp": utc_now_iso(),
+            "tool_calls": json.dumps(tool_calls) if tool_calls else None,
+            "thinking_content": thinking_content or None,
         }
-        if tool_calls:
-            msg["tool_calls"] = tool_calls
-        if thinking_content:
-            msg["thinking_content"] = thinking_content
 
-        await coll.update_one(
-            {"_id": ObjectId(conversation_id)},
-            {
-                "$push": {"messages": msg},
-                "$inc": {"message_count": 1},
-                "$set": {"updated_at": datetime.now(UTC).isoformat()},
-            },
-        )
+        def append(conn: sqlite3.Connection) -> None:
+            # An aggregate with no GROUP BY yields one row even for a conversation with
+            # no messages, so the first message gets seq 0. A conversation that does not
+            # exist fails the foreign key and rolls both statements back.
+            conn.execute(
+                "INSERT INTO messages (conversation_id, seq, role, content, timestamp, "
+                "tool_calls, thinking_content) "
+                "SELECT :id, COALESCE(MAX(seq), -1) + 1, :role, :content, :timestamp, "
+                ":tool_calls, :thinking_content FROM messages WHERE conversation_id = :id",
+                parameters,
+            )
+            # Recounted, not incremented: the counter then stays right even if a row was
+            # ever added or removed outside this function.
+            conn.execute(
+                "UPDATE chat_conversations SET "
+                "message_count = (SELECT COUNT(*) FROM messages WHERE conversation_id = :id), "
+                "updated_at = :timestamp WHERE id = :id",
+                parameters,
+            )
+
+        await run_db(append, write=True)
     except Exception as e:
-        logger.warning(f"Failed to persist message to conversation {conversation_id}: {e}")
+        logger.warning(f"Failed to persist message to conversation {conversation_id!r}: {e}")

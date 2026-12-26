@@ -37,13 +37,13 @@ Frontend (ChatDrawer / BibleReader)
 +------------------+  +------------------+
 | utils/           |  | shared/          |
 | llm_provider.py  |  | tool_registry.py |
-| - Anthropic SDK  |  | - 21 tools       |
+| - Anthropic SDK  |  | - tool defs      |
 | - OpenRouter     |  | - read/write     |
 | - Local LLM      |  | - dispatch       |
 +------------------+  +------------------+
                               |
                               v
-                      MongoDB (via MCP tool implementations)
+                      database (via MCP tool implementations)
 ```
 
 ## LLM Provider (`utils/llm_provider.py`)
@@ -52,27 +52,12 @@ Frontend (ChatDrawer / BibleReader)
 
 | Provider | Class | Notes |
 |----------|-------|-------|
-| `"anthropic"` | `AnthropicProvider` | Direct Anthropic API |
 | `"openrouter"` | `AnthropicProvider` (non-Qwen) or `OpenAIProvider` (Qwen) | Routes through `https://openrouter.ai/api`; Qwen models use the OpenAI-compatible endpoint via `utils/openai_provider.py` |
 | `"local"` | `AnthropicProvider` | Points to a local llama.cpp server; llama.cpp supports `/v1/messages` natively |
 
 **Thinking support**: When enabled, uses beta header `interleaved-thinking-2025-05-14` with a budget of 8,000 tokens and max output of 16,192 tokens. Auto-disabled for local providers and Haiku models.
 
-**Configuration** is loaded from `~/.nlm/chat_config.json` via `shared/chat_config.py`:
-
-```json
-{
-  "llm_provider": "anthropic",
-  "anthropic_api_key": "sk-ant-...",
-  "anthropic_model": "claude-sonnet-4-6",
-  "openrouter_api_key": "",
-  "openrouter_model": "anthropic/claude-sonnet-4.6",
-  "local_base_url": "http://127.0.0.1:8080",
-  "local_model": "default",
-  "local_context_window": 128000,
-  "thinking_enabled": true
-}
-```
+**Configuration** is loaded from `~/.nlm/chat_config.json` via `shared/chat_config.py`.
 
 The config file is auto-created with defaults on first access. Permissions: directory `0o700`, file `0o600` (owner-only). The `get_public_config()` function masks the API key for frontend display.
 
@@ -110,7 +95,7 @@ Per-tool-result truncation: each result is capped at 25K characters with boundar
 
 ## Tool Registry (`shared/tool_registry.py`)
 
-21 tools sourced from MCP server implementations (see `_TOOL_DEFINITIONS` in `shared/tool_registry.py`). Each tool has metadata flags:
+Tools are sourced from MCP server implementations (see `_TOOL_DEFINITIONS` in `shared/tool_registry.py`). Each tool has metadata flags:
 
 | Flag | Purpose |
 |------|---------|
@@ -188,17 +173,6 @@ The batch system prompt is signed with a per-process ephemeral key (`os.urandom(
 
 The `_messages_snapshot_gen()` wrapper intercepts `tool_approval` events from `run_tool_loop` and injects the full `messages` list as `messages_snapshot`. This allows the frontend to echo back the complete conversation state on resume without the backend persisting it (batch translation is stateless on the backend).
 
-## Connection Models
-
-Two MongoDB connection patterns coexist:
-
-| Pattern | Location | Lifecycle | Used By |
-|---------|----------|-----------|---------|
-| `get_db()` | `routes/dependencies.py` | Per-request (connect/disconnect) | CRUD endpoints (bible_reader, dictionary, grammar, etc.) |
-| `get_mongodb_connector()` | `db_connector/connection.py` | Global singleton | SSE streaming endpoints (chat, translate) |
-
-**When to use which**: Use `get_db()` for simple request/response endpoints. Use `get_mongodb_connector()` for long-lived SSE streams that outlive a single HTTP request cycle — the singleton stays connected across multiple tool-loop iterations.
-
 ## Skills
 
 Skill files live in `back_end/prompts/skills/`. Three patterns exist:
@@ -206,23 +180,21 @@ Skill files live in `back_end/prompts/skills/`. Three patterns exist:
 | Skill | Files | Discoverable | Injection |
 |-------|-------|-------------|-----------|
 | `generate-dictionary-entries` | `skill.json` + `SKILL.md` | Yes (via `GET /api/chat/skills`) | User-triggered |
-| `translation-triologue` | `SKILL.md` only | No | Auto-injected when `chat_mode == "think_harder"` (`routes/chat.py:102–126`) |
-| `verse-translation` | `SKILL.md` only | No | Auto-loaded at startup into the translate route system prompt (`routes/translate.py:60`) |
-| `translation-roundtable` | `SKILL.md` only | No | On disk; not loaded by any route — available for manual use |
-| `verse_translation_tools` | `SKILL.md` only | No | On disk; not loaded by any route — available for manual use |
+| `translation-triologue` | `SKILL.md` only | No | Auto-injected when `chat_mode == "think_harder"` |
+| `verse-translation` | `SKILL.md` only | No | Auto-loaded at startup into the translate route system prompt |
 
-When `think_harder` mode is active, the triologue skill content is appended to the last user message before sending to the LLM (`routes/chat.py:102-126`).
+When `think_harder` mode is active, the triologue skill content is appended to the last user message before sending to the LLM.
 
 ## Key Source Files
 
 | File | Purpose |
 |------|---------|
 | `shared/llm_tool_loop.py` | Shared streaming tool-use loop |
-| `utils/llm_provider.py` | LLM provider abstraction (Anthropic, OpenRouter, local) |
+| `utils/llm_provider.py` | LLM provider abstraction (OpenRouter, local) |
 | `utils/openai_provider.py` | OpenAI-compatible provider for Qwen models via OpenRouter |
 | `shared/tool_registry.py` | Tool definitions, dispatch, read/write classification |
 | `shared/chat_config.py` | `~/.nlm/chat_config.json` management |
 | `routes/chat.py` | Chat streaming + tool-result endpoints |
 | `routes/translate.py` | Single + batch translation endpoints |
-| `utils/chat_context.py` | Assembles MongoDB data context for system prompt |
+| `utils/chat_context.py` | Assembles database context for system prompt |
 | `shared/system_prompt.py` | Static system prompt for general chat |

@@ -54,6 +54,27 @@ export function getExampleSourceText(item: ExampleData): string {
   return item.source_text || item.bughotu || '';
 }
 
+/**
+ * Return `examples` with the item at `index` marked verified or not.
+ *
+ * A rich item keeps all its other fields (including a legacy `bughotu` field).
+ * A plain string (what the MCP tool writes) is replaced by the rich object the
+ * backend stores when such an item is verified, so the screen matches the
+ * database without a reload. Other indices, and an out-of-range index, are
+ * left alone.
+ */
+export function setExampleVerified(
+  examples: ExampleItem[],
+  index: number,
+  verified: boolean
+): ExampleItem[] {
+  return examples.map((example, i) => {
+    if (i !== index) return example;
+    if (isExampleData(example)) return { ...example, human_verified: verified };
+    return { source_text: String(example), english: '', analysis: '', human_verified: verified };
+  });
+}
+
 // --- BibleReader filter functions ---
 
 /** Filter book list by user-facing book_name only (not book_code). */

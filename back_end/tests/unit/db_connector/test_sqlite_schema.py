@@ -278,8 +278,9 @@ class TestUniqueConstraints:
             await run_db(lambda c: _insert(c, "v2"), write=True)
 
     async def test_dictionary_without_name_is_accepted(self):
-        # The MCP upsert tool creates a dictionary with only language_code,
-        # entries, entry_count and created_at; a live dictionary has no name.
+        # Older versions of the MCP upsert tool created a dictionary with only
+        # language_code, entries and created_at; some migrated dictionaries
+        # have no name.
         await run_db(init_schema, write=True)
 
         def _insert(conn):

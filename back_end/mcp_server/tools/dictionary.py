@@ -2,30 +2,49 @@
 Dictionary tools for MCP server.
 
 Tools:
-- list_dictionary_entries: Paginated list of entries from embedded array
+- list_dictionary_entries: Paginated, searchable list of a language's entries
 - get_dictionary_entry: Get specific word entry
-- upsert_dictionary_entries: Insert/update entries with O(n+m) optimization
+- upsert_dictionary_entries: Insert/update entries
 
-Note: Dictionary uses embedded entries[] array pattern.
-One doc per language with entries embedded.
+Storage: one ``dictionaries`` row per language and one ``entries`` row per
+word, with every word in ``normalize_word`` form. The dictionary row and the
+entry writes go through the same helpers as the REST route
+(``routes/dictionary.py``).
 """
 
+import json
 import logging
-from datetime import UTC, datetime
+import sqlite3
 from typing import Any
 
 from pydantic import ValidationError
 
-from constants import Collection
+from db_connector.sqlite_connection import run_db
 from mcp_server.tools.base import (
     ToolError,
     error_response,
     success_response,
     validate_language,
 )
-from routes.dictionary import CreateEntryRequest
+from routes.dictionary import CreateEntryRequest, get_or_create_dictionary_id, upsert_entry
+from shared.storage_conventions import fold_for_search, normalize_word, utc_now_iso
 
 logger = logging.getLogger(__name__)
+
+
+def _entry_dict(row: tuple) -> dict[str, Any]:
+    """An entry row (word, definition, part_of_speech, examples, human_verified,
+    created_at, updated_at) as the dict the tools return."""
+    word, definition, part_of_speech, examples, human_verified, created_at, updated_at = row
+    return {
+        "word": word,
+        "definition": definition,
+        "part_of_speech": part_of_speech,
+        "examples": json.loads(examples),
+        "human_verified": bool(human_verified),
+        "created_at": created_at,
+        "updated_at": updated_at,
+    }
 
 
 def _entry_debug_summary(entry: dict[str, Any]) -> str:
@@ -41,37 +60,21 @@ def _entry_debug_summary(entry: dict[str, Any]) -> str:
     return f"word={word!r} keys={sorted(entry.keys())} definition_len={definition_len}"
 
 
-async def _get_dictionary_doc(db, language_code: str) -> dict | None:
-    """
-    Get dictionary document for a language.
-
-    Args:
-        db: MongoDBConnector instance
-        language_code: Language code
-
-    Returns:
-        Dictionary document or None
-    """
-    dictionaries = db.get_collection("dictionaries")
-    return await dictionaries.find_one({"language_code": language_code.lower()})
-
-
 async def list_dictionary_entries(
-    db,
     language_code: str,
     offset: int = 0,
     limit: int = 100,
     search: str | None = None,
 ) -> dict[str, Any]:
     """
-    Get paginated dictionary entries.
+    Get paginated dictionary entries, in alphabetical order.
 
     Args:
-        db: MongoDBConnector instance
         language_code: Language to get entries for
         offset: Number of entries to skip
         limit: Maximum entries to return
-        search: Optional search term (searches word and definition)
+        search: Optional search term (case- and normalization-insensitive
+            substring of word or definition)
 
     Returns:
         {
@@ -83,38 +86,42 @@ async def list_dictionary_entries(
     """
     # Validate language exists
     try:
-        await validate_language(db, language_code)
+        await validate_language(language_code)
     except ToolError as e:
         return error_response(e)
+    language_code = language_code.lower()
 
-    # Get dictionary document
-    doc = await _get_dictionary_doc(db, language_code)
-
-    if doc is None:
-        return success_response({"entries": [], "total": 0, "offset": offset, "limit": limit})
-
-    entries = doc.get("entries", [])
+    rows = await run_db(
+        lambda conn: conn.execute(
+            "SELECT e.word, e.definition, e.part_of_speech, e.examples, e.human_verified, "
+            "e.created_at, e.updated_at FROM entries e "
+            "JOIN dictionaries d ON d.id = e.dictionary_id "
+            "WHERE d.language_code = ? ORDER BY e.word",
+            (language_code,),
+        ).fetchall()
+    )
+    entries = [_entry_dict(row) for row in rows]
 
     # Apply search filter if provided
     if search:
-        search_lower = search.lower()
+        folded_search = fold_for_search(search)
         entries = [
             e
             for e in entries
-            if search_lower in e.get("word", "").lower()
-            or search_lower in e.get("definition", "").lower()
+            if folded_search in fold_for_search(e["word"])
+            or folded_search in fold_for_search(e["definition"])
         ]
 
     total = len(entries)
 
-    # Apply pagination
+    # Apply pagination. Sliced in Python, so odd offsets/limits behave as
+    # list slices do.
     entries = entries[offset : offset + limit]
 
     return success_response({"entries": entries, "total": total, "offset": offset, "limit": limit})
 
 
 async def get_dictionary_entry(
-    db,
     language_code: str,
     word: str,
 ) -> dict[str, Any]:
@@ -122,23 +129,38 @@ async def get_dictionary_entry(
     Get a specific dictionary entry by word.
 
     Args:
-        db: MongoDBConnector instance
         language_code: Language to search
-        word: Word to find
+        word: Word to find. Matched in stored form, so case and surrounding
+            spaces are ignored.
 
     Returns:
-        Entry document or error
+        Entry dict or error
     """
     # Validate language exists
     try:
-        await validate_language(db, language_code)
+        await validate_language(language_code)
     except ToolError as e:
         return error_response(e)
+    language_code = language_code.lower()
+    word_normalized = normalize_word(word)
 
-    # Get dictionary document
-    doc = await _get_dictionary_doc(db, language_code)
+    def read(conn: sqlite3.Connection) -> tuple[bool, tuple | None]:
+        dictionary = conn.execute(
+            "SELECT id FROM dictionaries WHERE language_code = ?", (language_code,)
+        ).fetchone()
+        if dictionary is None:
+            return False, None
+        row = conn.execute(
+            "SELECT e.word, e.definition, e.part_of_speech, e.examples, e.human_verified, "
+            "e.created_at, e.updated_at FROM entries e "
+            "WHERE e.dictionary_id = ? AND e.word = ?",
+            (dictionary[0], word_normalized),
+        ).fetchone()
+        return True, row
 
-    if doc is None:
+    has_dictionary, row = await run_db(read)
+
+    if not has_dictionary:
         return error_response(
             ToolError(
                 "not_found",
@@ -147,33 +169,32 @@ async def get_dictionary_entry(
             )
         )
 
-    # Search for word in entries
-    entries = doc.get("entries", [])
-    for entry in entries:
-        if entry.get("word") == word:
-            return entry
-
-    return error_response(
-        ToolError(
-            "not_found",
-            f"Word '{word}' not found in dictionary",
-            {"language_code": language_code, "word": word},
+    if row is None:
+        return error_response(
+            ToolError(
+                "not_found",
+                f"Word '{word}' not found in dictionary",
+                {"language_code": language_code, "word": word},
+            )
         )
-    )
+
+    return _entry_dict(row)
 
 
 async def upsert_dictionary_entries(
-    db,
     language_code: str,
     entries: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """
     Insert or update dictionary entries.
 
-    Uses O(n+m) optimization: builds word→index lookup first.
+    Words are stored in ``normalize_word`` form, so ``Tok`` and ``tok`` are one
+    entry. An update keeps the stored value of any field the entry does not
+    carry, and keeps the entry's ``created_at``. A word repeated within one
+    batch counts as one created and then one updated. Creates the language's
+    dictionary if it has none.
 
     Args:
-        db: MongoDBConnector instance
         language_code: Target language
         entries: List of entry dicts with word, definition, part_of_speech
 
@@ -189,12 +210,13 @@ async def upsert_dictionary_entries(
 
     # Validate language exists
     try:
-        await validate_language(db, language_code)
+        await validate_language(language_code)
     except ToolError as e:
         logger.warning(
             f"upsert REJECTED at language validation: language={language_code!r} code={e.code}"
         )
         return error_response(e)
+    language_code = language_code.lower()
 
     # Handle empty entries
     if not entries:
@@ -226,9 +248,11 @@ async def upsert_dictionary_entries(
         try:
             validated = CreateEntryRequest.model_validate(entry)
             # original_word is a REST-only disambiguation signal, never persisted here.
+            # exclude_unset: a field the entry did not carry is absent here, so the
+            # merge below keeps the stored value for it.
             dumped = validated.model_dump(exclude_unset=True, exclude={"original_word"})
-            # Forced True to match routes/dictionary.py's REST endpoint, which also
-            # hardcodes human_verified=True on save. This covers the in-app chat path:
+            # Always stored as verified (upsert_entry sets human_verified = 1), matching
+            # routes/dictionary.py's REST endpoint. This covers the in-app chat path:
             # tool_registry.py registers this tool readonly=False, so routes/chat.py's
             # call_tool() always shows the approval card before invoking it. It does NOT
             # cover mcp_server/server.py's FastMCP entrypoint (used when this repo's
@@ -236,7 +260,6 @@ async def upsert_dictionary_entries(
             # never touches tool_registry.py, so review there depends entirely on the
             # calling MCP client's own tool-approval settings, not on anything enforced
             # in this codebase. Revisit if that path needs its own explicit gate.
-            dumped["human_verified"] = True
             validated_entries.append(dumped)
         except ValidationError as e:
             # The single most common real-world failure: a model sends an extra key
@@ -258,116 +281,53 @@ async def upsert_dictionary_entries(
     entries = validated_entries
     logger.info(f"upsert validation passed for {len(entries)} entries")
 
-    dictionaries = db.get_collection("dictionaries")
+    now = utc_now_iso()
 
-    # Get existing dictionary document
-    doc = await _get_dictionary_doc(db, language_code)
-
-    if doc is None:
-        # Create new dictionary document with entries
-        now = datetime.now(UTC)
+    def write(conn: sqlite3.Connection) -> tuple[list[tuple[str, str]], int]:
+        dictionary_id = get_or_create_dictionary_id(conn, language_code, now)
+        actions: list[tuple[str, str]] = []
         for entry in entries:
-            entry["created_at"] = now
-            entry["updated_at"] = now
-
-        new_doc = {
-            "language_code": language_code.lower(),
-            "entries": entries,
-            "entry_count": len(entries),
-            "created_at": now,
-        }
-        logger.info(
-            f"upsert branch=NEW_DOC: no existing dictionary for {language_code!r}, "
-            f"inserting doc with {len(entries)} entries"
-        )
-        insert_result = await dictionaries.insert_one(new_doc)
-        logger.info(f"upsert NEW_DOC insert_one inserted_id={insert_result.inserted_id!r}")
-
-        await _sync_word_index_flags(db, language_code, entries)
-        logger.info(
-            f"upsert DONE (new doc) language={language_code!r} "
-            f"created={len(entries)} updated=0 total={len(entries)}"
-        )
-        return success_response({"created": len(entries), "updated": 0, "total": len(entries)})
-
-    # Build word→index lookup for O(n+m) performance
-    existing_entries = doc.get("entries", [])
-    word_to_index = {e["word"]: i for i, e in enumerate(existing_entries)}
-    # Local mirror of what's actually at each index in the document, kept in sync as we
-    # go. Needed because a batch can repeat a word (e.g. an LLM correcting the same
-    # entry twice in one call): the second occurrence must merge against what the first
-    # occurrence just wrote, not against the pre-loop `existing_entries` snapshot, which
-    # doesn't have an entry at a not-yet-pushed index and would raise IndexError.
-    known_entries = list(existing_entries)
-
-    created = 0
-    updated = 0
-    now = datetime.now(UTC)
-
-    logger.info(
-        f"upsert branch=EXISTING_DOC _id={doc['_id']!r} "
-        f"existing_entry_count={len(existing_entries)} "
-        f"stored_entry_count_field={doc.get('entry_count')!r}"
-    )
-
-    for entry in entries:
-        word = entry["word"]
-        entry["updated_at"] = now
-
-        if word in word_to_index:
-            # Update existing entry
-            idx = word_to_index[word]
-            merged = {**known_entries[idx], **entry}
-            result = await dictionaries.update_one(
-                {"_id": doc["_id"]},
-                {"$set": {f"entries.{idx}": merged}},
+            word = normalize_word(entry["word"])
+            # Checked per entry inside the loop, so a word repeated in this batch
+            # sees what its first occurrence just wrote.
+            existing = conn.execute(
+                "SELECT definition, part_of_speech, examples FROM entries "
+                "WHERE dictionary_id = ? AND word = ?",
+                (dictionary_id, word),
+            ).fetchone()
+            if existing is not None:
+                stored = {
+                    "definition": existing[0],
+                    "part_of_speech": existing[1],
+                    "examples": json.loads(existing[2]),
+                }
+                merged = {**stored, **entry}
+                actions.append((word, "updated"))
+            else:
+                merged = {"part_of_speech": None, "examples": [], **entry}
+                actions.append((word, "created"))
+            upsert_entry(
+                conn,
+                dictionary_id,
+                word,
+                merged["definition"],
+                merged["part_of_speech"],
+                merged["examples"],
+                now,
             )
-            # matched/modified are otherwise discarded here. A modified_count of 0 is
-            # the signature of a write that silently did nothing (doc vanished, or the
-            # $set was a no-op), which the return value alone would still report as a
-            # successful "updated".
-            logger.info(
-                f"upsert $SET word={word!r} idx={idx} "
-                f"matched={result.matched_count} modified={result.modified_count} "
-                f"human_verified={merged.get('human_verified')!r}"
-            )
-            known_entries[idx] = merged
-            updated += 1
-        else:
-            # Insert new entry
-            entry["created_at"] = now
-            result = await dictionaries.update_one(
-                {"_id": doc["_id"]},
-                {"$push": {"entries": entry}, "$inc": {"entry_count": 1}},
-            )
-            logger.info(
-                f"upsert $PUSH word={word!r} "
-                f"matched={result.matched_count} modified={result.modified_count} "
-                f"human_verified={entry.get('human_verified')!r}"
-            )
-            # Add to lookup for subsequent entries
-            word_to_index[word] = len(known_entries)
-            known_entries.append(entry)
-            created += 1
+        total = conn.execute(
+            "SELECT COUNT(*) FROM entries WHERE dictionary_id = ?", (dictionary_id,)
+        ).fetchone()[0]
+        return actions, total
 
-    total = len(existing_entries) + created
+    actions, total = await run_db(write, write=True)
 
-    await _sync_word_index_flags(db, language_code, entries)
+    for word, action in actions:
+        logger.info(f"upsert {action} word={word!r}")
+    created = sum(1 for _, action in actions if action == "created")
+    updated = len(actions) - created
+
     logger.info(
         f"upsert DONE language={language_code!r} created={created} updated={updated} total={total}"
     )
     return success_response({"created": created, "updated": updated, "total": total})
-
-
-async def _sync_word_index_flags(db, language_code: str, entries: list[dict[str, Any]]) -> None:
-    """Update word index in_dictionary flags after dictionary entries are saved."""
-    try:
-        word_index_col = db.get_collection(Collection.WORD_INDEX)
-        new_words = [e["word"].lower() for e in entries if "word" in e]
-        if new_words:
-            await word_index_col.update_many(
-                {"language_code": language_code.lower(), "word": {"$in": new_words}},
-                {"$set": {"in_dictionary": True}},
-            )
-    except Exception as e:
-        logger.warning(f"Word index dictionary sync failed (non-fatal): {e}")

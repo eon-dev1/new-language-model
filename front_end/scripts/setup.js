@@ -1,6 +1,6 @@
 // setup.js
 // One-command fresh-machine setup: npm install, Python environment (uv sync),
-// MongoDB binaries, and the MongoDB credential.
+// and git hooks.
 // Run via: npm run setup (from front_end/)
 
 'use strict';
@@ -13,7 +13,6 @@ const { execFileSync } = require('child_process');
 const scriptDir = __dirname;
 const frontEndDir = path.join(scriptDir, '..');
 const repoRoot = path.join(scriptDir, '..', '..');
-const backEndDir = path.join(repoRoot, 'back_end');
 
 // Official uv on Windows is uv.exe. execFileSync without a shell does not apply
 // PATHEXT, so the extension must be spelled out; a shell would only add a quoting surface.
@@ -49,7 +48,7 @@ function stage0Preflight() {
   }
   console.log(`  ${uvVersion} detected.`);
 
-  console.log('  Plan: npm install -> uv sync -> MongoDB binaries -> MongoDB credential -> git hooks.');
+  console.log('  Plan: npm install -> uv sync -> git hooks.');
 }
 
 function stage1NpmInstall() {
@@ -73,22 +72,8 @@ function stage2UvSync() {
   execFileSync(uvCmd, ['sync'], { cwd: repoRoot, stdio: 'inherit' });
 }
 
-function stage3MongoBinaries() {
-  console.log('Stage 3: MongoDB binaries');
-  execFileSync(process.execPath, [path.join(scriptDir, 'download-mongo-binaries.js')], {
-    cwd: frontEndDir, stdio: 'inherit',
-  });
-}
-
-function stage4MongoCredential() {
-  console.log('Stage 4: MongoDB credential');
-  execFileSync(uvCmd, ['run', '--directory', backEndDir, 'python', '-m', 'db_connector.setup_auth'], {
-    stdio: 'inherit',
-  });
-}
-
-function stage5GitHooks() {
-  console.log('Stage 5: Git hooks');
+function stage3GitHooks() {
+  console.log('Stage 3: Git hooks');
   // Relative hooksPath is resolved by git against the working-tree root, and is
   // committed, so every clone shares .githooks/ once this runs. Idempotent.
   // Best-effort: a ZIP/tarball download is not a git repo, so `git config` would
@@ -116,11 +101,11 @@ function stage5GitHooks() {
   }
 }
 
-function stage6Checklist() {
+function stage4Checklist() {
   console.log(`
 Setup complete.
 
-  MongoDB credential: created at ${path.join(os.homedir(), '.nlm', 'mongodb_credentials.env')}
+  Database: created on first launch at ${path.join(os.homedir(), '.nlm', 'data', 'nlm.sqlite3')}
   (Optional) LLM API key: Settings > Chat Config in-app, or edit
              ${path.join(os.homedir(), '.nlm', 'chat_config.json')} after first launch.
 
@@ -132,10 +117,8 @@ function main() {
   stage0Preflight();
   stage1NpmInstall();
   stage2UvSync();
-  stage3MongoBinaries();
-  stage4MongoCredential();
-  stage5GitHooks();
-  stage6Checklist();
+  stage3GitHooks();
+  stage4Checklist();
 }
 
 if (require.main === module) {

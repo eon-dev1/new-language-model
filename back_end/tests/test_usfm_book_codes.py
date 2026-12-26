@@ -22,7 +22,7 @@ class TestUSFMBookCodeMappings:
     """Test the USFM book code mapping dictionaries."""
 
     def test_all_book_codes_are_lowercase(self):
-        """MongoDB book codes should be lowercase."""
+        """Stored book codes should be lowercase."""
         for book_code in USFM_TO_BOOK_CODE.values():
             assert book_code == book_code.lower()
             assert book_code.isidentifier() or book_code[0].isdigit()

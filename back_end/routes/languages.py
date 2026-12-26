@@ -2,37 +2,56 @@
 """
 Languages endpoint for listing all available languages in the translation system.
 
-Always auto-detects languages from bible_texts collection to find all language projects.
-Returns list of languages with their metadata and translation progress.
+Always auto-detects languages from the verse rows in ``bible_texts`` to find all
+language projects. Returns list of languages with their metadata and translation
+progress.
 """
 
+import json
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 
-from constants import Collection
-from db_connector.connection import MongoDBConnector
+from db_connector.sqlite_connection import run_db
 from utils.usfm_parser.usfm_book_codes import OT_BOOK_CODES
 
-from .dependencies import api_error, get_db
+from .dependencies import api_error
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+# One pass over the verse rows. The display name comes from the languages row,
+# not from the verse rows: those carry whatever name each import was given, and
+# the same language can hold different spellings across its rows.
+# ``:ot`` is the JSON array of Old Testament book codes; every other stored book
+# code counts as New Testament.
+_LANGUAGE_TOTALS_SQL = """
+SELECT t.language_code,
+       (SELECT json_extract(l.data, '$.language_name')
+          FROM languages l WHERE l.language_code = t.language_code),
+       COUNT(*),
+       SUM(t.human_verified = 1),
+       SUM(t.book_code IN (SELECT value FROM json_each(:ot))),
+       SUM(t.book_code IN (SELECT value FROM json_each(:ot)) AND t.human_verified = 1)
+  FROM bible_texts t
+ GROUP BY t.language_code
+"""
+
 
 @router.get("/languages", response_model=dict[str, Any])
-async def get_languages(db: MongoDBConnector = Depends(get_db)) -> dict[str, Any]:
+async def get_languages() -> dict[str, Any]:
     """
     Get all languages in the translation system.
 
-    Always checks bible_texts collection for language projects to ensure
-    newly imported projects are detected automatically.
+    Always checks the verse rows for language projects to ensure newly
+    imported projects are detected automatically.
 
     Returns:
         dict: Contains:
             - languages (list): List of language objects with:
-                - language_name (str): Display name
+                - language_name (str): Display name (the language's stored name,
+                  or its code when the name is missing or empty)
                 - language_code (str): Normalized code
                 - is_base_language (bool): Whether this is English (base)
                 - status (str): active/inactive
@@ -48,103 +67,33 @@ async def get_languages(db: MongoDBConnector = Depends(get_db)) -> dict[str, Any
         HTTPException: 500 if database query fails
     """
     try:
-        database = db.get_database()
-        bible_texts = database[Collection.BIBLE_TEXTS]
+        totals = await run_db(
+            lambda conn: conn.execute(
+                _LANGUAGE_TOTALS_SQL, {"ot": json.dumps(OT_BOOK_CODES)}
+            ).fetchall()
+        )
 
-        # Aggregation pipeline that calculates OT/NT verification separately
-        # Uses book_code to determine testament (OT_BOOK_CODES list vs others)
-        pipeline = [
-            {
-                "$group": {
-                    "_id": "$language_code",
-                    "language_name": {"$first": {"$ifNull": ["$language_name", "$language_code"]}},
-                    "total_verses": {"$sum": 1},
-                    "verified_count": {
-                        "$sum": {"$cond": [{"$eq": ["$human_verified", True]}, 1, 0]}
-                    },
-                    # OT verses (book_code in OT_BOOK_CODES)
-                    "ot_total": {"$sum": {"$cond": [{"$in": ["$book_code", OT_BOOK_CODES]}, 1, 0]}},
-                    "ot_verified": {
-                        "$sum": {
-                            "$cond": [
-                                {
-                                    "$and": [
-                                        {"$in": ["$book_code", OT_BOOK_CODES]},
-                                        {"$eq": ["$human_verified", True]},
-                                    ]
-                                },
-                                1,
-                                0,
-                            ]
-                        }
-                    },
-                    # NT verses (book_code NOT in OT_BOOK_CODES)
-                    "nt_total": {
-                        "$sum": {"$cond": [{"$not": {"$in": ["$book_code", OT_BOOK_CODES]}}, 1, 0]}
-                    },
-                    "nt_verified": {
-                        "$sum": {
-                            "$cond": [
-                                {
-                                    "$and": [
-                                        {"$not": {"$in": ["$book_code", OT_BOOK_CODES]}},
-                                        {"$eq": ["$human_verified", True]},
-                                    ]
-                                },
-                                1,
-                                0,
-                            ]
-                        }
-                    },
-                }
-            },
-            {
-                "$project": {
-                    "_id": 0,
-                    "language_code": "$_id",
-                    "language_name": {
-                        "$cond": {
-                            "if": {
-                                "$or": [
-                                    {"$eq": ["$language_name", None]},
-                                    {"$eq": ["$language_name", ""]},
-                                ]
-                            },
-                            "then": "$_id",
-                            "else": "$language_name",
-                        }
-                    },
-                    "total_verses": 1,
-                    "verified_count": 1,
+        languages = []
+        for code, stored_name, total, verified, ot_total, ot_verified in totals:
+            nt_total = total - ot_total
+            nt_verified = verified - ot_verified
+            languages.append(
+                {
+                    "language_code": code,
+                    # An empty name counts as missing.
+                    "language_name": stored_name or code,
+                    "total_verses": total,
+                    "verified_count": verified,
                     "verification_progress": {
-                        "old_testament": {
-                            "$multiply": [
-                                {"$divide": ["$ot_verified", {"$max": ["$ot_total", 1]}]},
-                                100,
-                            ]
-                        },
-                        "new_testament": {
-                            "$multiply": [
-                                {"$divide": ["$nt_verified", {"$max": ["$nt_total", 1]}]},
-                                100,
-                            ]
-                        },
-                        "total": {
-                            "$multiply": [
-                                {"$divide": ["$verified_count", {"$max": ["$total_verses", 1]}]},
-                                100,
-                            ]
-                        },
+                        "old_testament": (ot_verified / max(ot_total, 1)) * 100,
+                        "new_testament": (nt_verified / max(nt_total, 1)) * 100,
+                        "total": (verified / max(total, 1)) * 100,
                     },
-                    "status": {"$literal": "active"},
-                    "is_base_language": {"$eq": ["$_id", "english"]},
+                    "status": "active",
+                    "is_base_language": code == "english",
                 }
-            },
-            {"$sort": {"language_name": 1}},
-        ]
-
-        cursor = bible_texts.aggregate(pipeline)
-        languages = await cursor.to_list(length=None)
+            )
+        languages.sort(key=lambda language: language["language_name"])
 
         logger.info(f"Detected {len(languages)} languages from bible_texts")
 

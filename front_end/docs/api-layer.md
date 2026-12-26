@@ -42,12 +42,12 @@ Callers rely on `.status`/`.body` to discriminate specific failures (e.g. a 409 
 | `fetchBibleBooks(languageCode)` | `GET /bible-books/{language}` | |
 | `fetchChapterVerses(languageCode, bookCode, chapter)` | `GET /verses/{language}/{book}/{chapter}` | Returns paired English + translated text per verse |
 | `updateVerseVerification(languageCode, bookCode, chapter, verse, humanVerified)` | `PATCH /verses/{language}/{book}/{chapter}/{verse}/verify` | |
-| `updateVerseText(languageCode, bookCode, chapter, verse, translatedText)` | `PUT /verses/{language}/{book}/{chapter}/{verse}` | Auto-marks the verse `human_verified: true` |
+| `updateVerseText(languageCode, bookCode, chapter, verse, translatedText)` | `PUT /verses/{language}/{book}/{chapter}/{verse}` | Sets `human_verified` to true, or to false when the text is cleared |
 | `searchBibleVerses(languageCode, query, limit = 50)` | `GET /verses/{language}/search` | Cross-book text search; zero results returns `[]`, not an error |
 
 ## Dictionary
 
-Flat documents, one per word — no human/AI split.
+No human/AI split.
 
 | Function | Endpoint | Notes |
 |----------|----------|-------|
@@ -58,7 +58,7 @@ Flat documents, one per word — no human/AI split.
 
 ## Grammar
 
-Flat documents, one per category — no human/AI split. Each content item (subcategory/note/example) is either a plain string (human-authored) or a rich object (AI-generated); type guards in `src/components/searchFilters.ts` (`isSubcategoryData`, `isNoteData`, `isExampleData`) distinguish them.
+No human/AI split. Each content item (subcategory/note/example) is either a plain string (human-authored) or a rich object (AI-generated); type guards in `src/components/searchFilters.ts` (`isSubcategoryData`, `isNoteData`, `isExampleData`) distinguish them.
 
 | Function | Endpoint | Notes |
 |----------|----------|-------|

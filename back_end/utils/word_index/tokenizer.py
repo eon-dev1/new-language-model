@@ -65,7 +65,8 @@ def tokenize_verse(text: str) -> list[str]:
             word = stripped
 
         # Lowercase (and re-NFC) with the same function that produces stored
-        # dictionary words, so in_dictionary matching is exact string equality.
+        # dictionary words, so a word-index word and its dictionary entry match
+        # by exact string equality.
         word = normalize_word(word)
 
         # Skip empty tokens and pure-punctuation remnants

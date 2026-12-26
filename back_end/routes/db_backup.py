@@ -2,38 +2,73 @@
 """
 Database backup endpoint.
 
-Uses mongodump to create a gzipped BSON backup of the live MongoDB database,
-restorable with mongorestore --gzip.
+Writes a copy of the live SQLite database to
+``<output_dir>/nlm_backup_<stamp>/nlm.sqlite3`` with SQLite's online backup API,
+so a backup can be taken while the app is in use.
+
+To restore a backup, in this order:
+
+- Quit the app, and stop every other process using the database: MCP clients
+  such as Claude Desktop or Claude Code, and any backend started by hand.
+- Delete ``~/.nlm/data/nlm.sqlite3-wal`` and ``~/.nlm/data/nlm.sqlite3-shm`` if
+  they exist, so an old WAL is not replayed onto the restored file.
+- Copy the backup over ``~/.nlm/data/nlm.sqlite3``.
 """
 
 import asyncio
+import contextlib
+import functools
 import logging
+import os
 import shutil
-import stat
-import sys
-import tempfile
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from db_connector.settings import MongoDBSettings
+from db_connector.sqlite_connection import run_db
 
-from .dependencies import api_error, get_db_settings, resolve_writable_dir
+from .dependencies import api_error, resolve_writable_dir
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+BACKUP_FILE_NAME = "nlm.sqlite3"
 
-def _find_mongodump() -> str | None:
-    """Return the path of the bundled mongodump binary, or None if it isn't installed.
 
-    Blocking filesystem calls: run with `await asyncio.to_thread(...)`.
-    """
-    ext = ".exe" if sys.platform == "win32" else ""
-    path = Path.home() / ".nlm" / "bin" / f"mongodump{ext}"
-    return str(path) if path.is_file() else None
+def _copy_database(source: sqlite3.Connection, target: Path) -> None:
+    """Copy the live database into ``target``, an existing empty file."""
+    with contextlib.closing(sqlite3.connect(target)) as destination:
+        # The copy inherits WAL mode. Exclusive locking lets us leave WAL without
+        # shared memory, which network shares do not reliably provide.
+        destination.execute("PRAGMA locking_mode = EXCLUSIVE")
+        # The online backup API includes commits that are still in the -wal
+        # file. A plain file copy would silently miss them.
+        source.backup(destination)
+        # Leave WAL so the backup is one file with no -wal/-shm beside it. SQLite
+        # can report the old mode instead of raising, so check the answer.
+        mode = destination.execute("PRAGMA journal_mode = DELETE").fetchone()[0]
+        if mode != "delete":
+            raise sqlite3.OperationalError(f"backup left in journal mode {mode!r}")
+
+
+def _write_backup(source: sqlite3.Connection, backup_dir: Path) -> None:
+    """Create ``backup_dir`` holding a complete copy of the database, or nothing."""
+    backup_dir.mkdir(mode=0o700)  # outside the try: never remove a directory we didn't create
+    try:
+        # A killed process skips the cleanup below and leaves an incomplete file
+        # that still opens, so the final name is used only for a finished copy.
+        partial = backup_dir / f"{BACKUP_FILE_NAME}.partial"
+        # Create it owner-only before SQLite opens it, so it is never readable
+        # by others, not even briefly.
+        os.close(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        _copy_database(source, partial)
+        partial.replace(backup_dir / BACKUP_FILE_NAME)
+    except BaseException:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        raise
 
 
 class BackupRequest(BaseModel):
@@ -48,14 +83,13 @@ class BackupResponse(BaseModel):
 
 
 @router.post("/backup-database", response_model=BackupResponse)
-async def backup_database(
-    request: BackupRequest, settings: MongoDBSettings = Depends(get_db_settings)
-):
+async def backup_database(request: BackupRequest):
     """
-    Backup the live MongoDB database using mongodump.
+    Back up the live database into a new timestamped subdirectory of ``output_dir``.
 
-    Creates a timestamped subdirectory with gzipped BSON files, restorable
-    with `mongorestore --gzip --dir <backup_dir>`.
+    The module docstring has the restore steps. There is no timeout: the copy runs
+    in a worker thread, which cannot be killed, so a cancelled request still
+    finishes its copy.
 
     Request: { output_dir: str }
     Response: { success: bool, backup_dir: str, message: str, duration_ms: float }
@@ -63,93 +97,23 @@ async def backup_database(
     start_time = datetime.now(UTC)
 
     try:
-        # 1. Validate output_dir
         real_path = await asyncio.to_thread(resolve_writable_dir, request.output_dir)
 
-        # 2. Resolve mongodump binary path
-        mongodump_path = await asyncio.to_thread(_find_mongodump)
-        if mongodump_path is None:
-            raise HTTPException(
-                status_code=500,
-                detail="mongodump binary not found. Run 'npm run prepare:mongo' in front_end/ to download MongoDB tools.",
-            )
+        # Microseconds keep two backups started in the same second apart.
+        timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S_%f")
+        backup_dir = Path(real_path, f"nlm_backup_{timestamp}")
 
-        # 3. Create timestamped subdirectory name
-        timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-        backup_subdir = str(Path(real_path, f"nlm_backup_{timestamp}"))
+        logger.info(f"Starting backup to {backup_dir}")
+        # Keep the default read mode: with write=True the source connection holds
+        # a write transaction, and the backup waits on it forever.
+        await run_db(functools.partial(_write_backup, backup_dir=backup_dir))
 
-        # 4. Write connection URI to temp config file (keeps credentials off process listing)
-        uri_cfg = f'uri: "{settings.mongodb_connection_string}"\n'
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".yaml", delete=False, prefix="nlm_backup_"
-        ) as cfg_fd:
-            cfg_fd.write(uri_cfg)
-        cfg_path = Path(cfg_fd.name)
-
-        # Everything from here on, including the chmod, must be inside this try: the file
-        # holds the connection URI, and any await before the try would let a cancelled
-        # request (or a failing chmod) skip the cleanup in `finally`.
-        try:
-            if sys.platform != "win32":
-                await asyncio.to_thread(cfg_path.chmod, stat.S_IRUSR)  # owner-read only (0o400)
-
-            # 5. Build mongodump command
-            cmd = [
-                mongodump_path,
-                f"--config={cfg_path}",
-                f"--db={settings.database_name}",
-                "--gzip",
-                f"--out={backup_subdir}",
-            ]
-
-            logger.info(f"Starting backup to {backup_subdir}")
-
-            # 6. Run mongodump with timeout
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-                )
-
-                try:
-                    _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=600)
-                except TimeoutError as e:
-                    # Kill the process on timeout
-                    logger.error(f"Backup timeout (600s) for {backup_subdir}")
-                    proc.kill()
-                    await proc.wait()
-                    # Clean up partial backup
-                    shutil.rmtree(backup_subdir, ignore_errors=True)
-                    raise HTTPException(
-                        status_code=500, detail="Backup timed out after 600 seconds"
-                    ) from e
-
-            except asyncio.CancelledError as e:
-                # Process was cancelled
-                proc.kill()
-                await proc.wait()
-                shutil.rmtree(backup_subdir, ignore_errors=True)
-                raise HTTPException(status_code=500, detail="Backup operation was cancelled") from e
-
-        finally:
-            # Always clean up the temp config file. The worker thread starts as soon as
-            # to_thread is called, so the unlink still runs if this task is cancelled again.
-            await asyncio.to_thread(cfg_path.unlink)
-
-        # 6. Check return code
-        if proc.returncode != 0:
-            # mongodump failed — clean up partial backup
-            stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
-            shutil.rmtree(backup_subdir, ignore_errors=True)
-            logger.error(f"mongodump failed with code {proc.returncode}: {stderr_text}")
-            raise HTTPException(status_code=500, detail="Backup failed")
-
-        # 7. Success
         duration_ms = (datetime.now(UTC) - start_time).total_seconds() * 1000
-        message = f"Backup completed successfully to {backup_subdir}"
+        message = f"Backup completed successfully to {backup_dir}"
         logger.info(f"{message} (duration: {duration_ms:.0f}ms)")
 
         return BackupResponse(
-            success=True, backup_dir=backup_subdir, message=message, duration_ms=duration_ms
+            success=True, backup_dir=str(backup_dir), message=message, duration_ms=duration_ms
         )
 
     except HTTPException:

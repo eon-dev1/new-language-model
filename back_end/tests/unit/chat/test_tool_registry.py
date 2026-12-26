@@ -84,14 +84,14 @@ class TestCallTool:
     @pytest.mark.asyncio
     async def test_unknown_tool_raises(self):
         with pytest.raises(ValueError, match="Unknown tool"):
-            await call_tool("nonexistent_tool", {}, None)
+            await call_tool("nonexistent_tool", {})
 
     @pytest.mark.asyncio
     async def test_save_to_file_stripped(self):
         """call_tool should silently strip save_to_file from args before dispatch."""
         calls = []
 
-        async def fake_get_bible_chunk(db, *, language_code, **kwargs):
+        async def fake_get_bible_chunk(*, language_code, **kwargs):
             calls.append(kwargs)
             return {"verses": []}
 
@@ -107,7 +107,6 @@ class TestCallTool:
                     "language_code": "english",
                     "save_to_file": "should_be_stripped",
                 },
-                None,
             )
             assert len(calls) == 1
             assert "save_to_file" not in calls[0]
@@ -142,7 +141,6 @@ class TestExtractionCompleteness:
 
         assert hasattr(loop, "run_tool_loop")
         assert hasattr(loop, "get_context_window")
-        assert hasattr(loop, "CONVERSATIONS_COLLECTION")
 
 
 # ---------------------------------------------------------------------------

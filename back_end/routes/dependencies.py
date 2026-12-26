@@ -2,18 +2,14 @@
 """
 FastAPI dependency injection and utilities for routes.
 
-Provides request-scoped MongoDB connections and error handling utilities.
+Provides error handling and path utilities.
 """
 
 import logging
 import os
-from collections.abc import AsyncGenerator
 from pathlib import Path
 
 from fastapi import HTTPException
-
-from db_connector.connection import MongoDBConnector
-from db_connector.settings import MongoDBSettings
 
 logger = logging.getLogger(__name__)
 
@@ -58,46 +54,3 @@ def resolve_writable_dir(output_dir: str) -> str:
     if not os.access(real_path, os.W_OK):
         raise HTTPException(status_code=400, detail="output_dir is not writable")
     return str(real_path)
-
-
-async def get_db() -> AsyncGenerator[MongoDBConnector]:
-    """
-    FastAPI dependency for MongoDB connection lifecycle.
-
-    Provides a connected MongoDBConnector instance for the duration of a request,
-    automatically disconnecting when the request completes.
-
-    Usage:
-        @router.get("/endpoint")
-        async def my_endpoint(db: MongoDBConnector = Depends(get_db)):
-            database = db.get_database()
-            ...
-
-    Yields:
-        MongoDBConnector: Connected MongoDB connector instance
-    """
-    connector = MongoDBConnector()
-    await connector.connect()
-    try:
-        yield connector
-    finally:
-        await connector.disconnect()
-
-
-def get_db_settings() -> MongoDBSettings:
-    """
-    Lightweight dependency for MongoDB connection settings.
-
-    Returns configuration (connection string, database name) without opening
-    a connection. Used for operations that only need config, not database access.
-
-    Usage:
-        @router.post("/backup-database")
-        async def backup_database(settings: MongoDBSettings = Depends(get_db_settings)):
-            # Use settings.mongodb_connection_string, settings.database_name
-            ...
-
-    Returns:
-        MongoDBSettings: MongoDB configuration loaded from credential files (~1ms)
-    """
-    return MongoDBSettings.create_from_credentials()

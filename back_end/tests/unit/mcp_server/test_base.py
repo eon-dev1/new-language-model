@@ -5,7 +5,11 @@ TDD: These tests are written BEFORE the implementation.
 Run with: pytest tests/unit/mcp_server/test_base.py -v
 """
 
+from datetime import datetime
+
 import pytest
+
+from tests.helpers import seed_sqlite_languages
 
 
 class TestToolError:
@@ -108,38 +112,79 @@ class TestSuccessResponse:
 
 
 class TestValidateLanguage:
-    """Tests for validate_language async helper"""
+    """Tests for validate_language, which reads the languages table in SQLite."""
+
+    @pytest.fixture
+    def languages(self, sqlite_db):
+        """Two stored languages."""
+        seed_sqlite_languages(
+            sqlite_db,
+            [
+                {
+                    "language_code": "english",
+                    "language_name": "English",
+                    "is_base_language": True,
+                    "created_at": datetime(2024, 1, 1),
+                },
+                {"language_code": "bug_hotu", "language_name": "Bug Hotu"},
+            ],
+        )
 
     @pytest.mark.asyncio
-    async def test_validate_language_returns_doc_when_exists(self, mock_mcp_db):
-        """validate_language returns language document if found"""
+    async def test_returns_the_stored_document(self, languages):
         from mcp_server.tools.base import validate_language
 
-        # mock_mcp_db fixture has "english" and "heb" languages
-        result = await validate_language(mock_mcp_db, "english")
+        result = await validate_language("english")
 
         assert result["language_code"] == "english"
         assert result["language_name"] == "English"
+        assert result["is_base_language"] is True
+        assert "_id" not in result
 
     @pytest.mark.asyncio
-    async def test_validate_language_raises_not_found(self, mock_mcp_db):
-        """validate_language raises ToolError if language doesn't exist"""
+    async def test_raises_not_found_with_details(self, languages):
         from mcp_server.tools.base import ToolError, validate_language
 
         with pytest.raises(ToolError) as exc_info:
-            await validate_language(mock_mcp_db, "nonexistent")
+            await validate_language("nonexistent")
 
         assert exc_info.value.code == "not_found"
         assert "nonexistent" in exc_info.value.message
+        assert exc_info.value.details == {"language_code": "nonexistent"}
 
     @pytest.mark.asyncio
-    async def test_validate_language_case_insensitive(self, mock_mcp_db):
-        """validate_language handles case variations"""
+    async def test_case_insensitive(self, languages):
         from mcp_server.tools.base import validate_language
 
-        # Should find "english" even with different case
-        result = await validate_language(mock_mcp_db, "ENGLISH")
+        result = await validate_language("ENGLISH")
+
         assert result["language_code"] == "english"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("code", ["engl_sh", "%", "eng%", "_nglish", "english%"])
+    async def test_sql_wildcards_do_not_match(self, languages, code):
+        """The match is exact: ``_`` and ``%`` are ordinary characters, not LIKE wildcards."""
+        from mcp_server.tools.base import ToolError, validate_language
+
+        with pytest.raises(ToolError) as exc_info:
+            await validate_language(code)
+
+        assert exc_info.value.code == "not_found"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("code", ["Bug hotu", "bug-hotu", " english", "english "])
+    async def test_spaces_and_hyphens_are_not_folded(self, languages, code):
+        """
+        Only case is folded. Callers query with ``language_code.lower()`` after
+        validating, so accepting ``"Bug hotu"`` here would make it validate and
+        then match nothing.
+        """
+        from mcp_server.tools.base import ToolError, validate_language
+
+        with pytest.raises(ToolError) as exc_info:
+            await validate_language(code)
+
+        assert exc_info.value.code == "not_found"
 
 
 class TestValidateBookCode:
@@ -165,6 +210,15 @@ class TestValidateBookCode:
 
         result = validate_book_code("1_chronicles")
         assert result == "1_chronicles"
+
+    def test_validate_book_code_rejects_trailing_newline(self):
+        """A "$" pattern under re.match would accept this"""
+        from mcp_server.tools.base import ToolError, validate_book_code
+
+        with pytest.raises(ToolError) as exc_info:
+            validate_book_code("genesis\n")
+
+        assert exc_info.value.code == "invalid_input"
 
     def test_validate_book_code_rejects_invalid_chars(self):
         """Book codes with invalid characters raise ToolError"""
@@ -219,6 +273,15 @@ class TestValidateFilename:
         # "../etc/passwd" -> basename is "passwd" which is valid
         result = validate_filename("../etc/passwd")
         assert result == "passwd.json"
+
+    def test_validate_filename_rejects_trailing_newline(self):
+        """A "$" pattern under re.match would put the newline in the file name"""
+        from mcp_server.tools.base import ToolError, validate_filename
+
+        with pytest.raises(ToolError) as exc_info:
+            validate_filename("abc\n")
+
+        assert exc_info.value.code == "invalid_input"
 
     def test_validate_filename_rejects_empty(self):
         """Empty filename raises ToolError"""

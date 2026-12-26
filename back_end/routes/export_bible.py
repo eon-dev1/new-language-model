@@ -7,18 +7,19 @@ one file per book, written directly to a user-specified directory.
 """
 
 import asyncio
+import json
 import logging
 import re
+import sqlite3
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from constants import Collection
-from db_connector.connection import MongoDBConnector
+from db_connector.sqlite_connection import run_db
 from utils.usfm_parser.usfm_book_codes import USFM_BOOK_DATA
 
-from .dependencies import api_error, get_db, resolve_writable_dir
+from .dependencies import api_error, resolve_writable_dir
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -87,7 +88,7 @@ class ExportResponse(BaseModel):
 
 
 @router.post("/export-usfm", response_model=ExportResponse)
-async def export_usfm(request: ExportRequest, db: MongoDBConnector = Depends(get_db)):
+async def export_usfm(request: ExportRequest):
     """
     Export all books for a language to USFM files in the specified directory.
 
@@ -95,10 +96,34 @@ async def export_usfm(request: ExportRequest, db: MongoDBConnector = Depends(get
     Response: { success: bool, files_written: int, message: str }
     """
     try:
-        # 1. Validate language exists and is not a base language
-        language_doc = await db.get_collection(Collection.LANGUAGES).find_one(
-            {"language_code": request.language_code}
-        )
+        # 1. Read the language row, its translated verses and its book names in one
+        # transaction. The verses are skipped when the language will be rejected.
+        def read(conn: sqlite3.Connection):
+            row = conn.execute(
+                "SELECT data FROM languages WHERE language_code = ?", (request.language_code,)
+            ).fetchone()
+            language_doc = json.loads(row[0]) if row else None
+            if language_doc is None or language_doc.get("is_base_language"):
+                return language_doc, [], {}
+            verses = conn.execute(
+                "SELECT book_code, chapter, verse, translated_text FROM bible_texts "
+                "WHERE language_code = ? ORDER BY book_code, chapter, verse",
+                (request.language_code,),
+            ).fetchall()
+            names = conn.execute(
+                "SELECT book_code, json_extract(data, '$.book_name') FROM bible_books "
+                "WHERE language_code = ?",
+                (request.language_code,),
+            ).fetchall()
+            return (
+                language_doc,
+                verses,
+                {book_code: name for book_code, name in names if name},
+            )
+
+        language_doc, verse_rows, book_names = await run_db(read)
+
+        # 2. Validate language exists and is not a base language
         if not language_doc:
             raise HTTPException(
                 status_code=400, detail=f"Language '{request.language_code}' not found"
@@ -108,36 +133,18 @@ async def export_usfm(request: ExportRequest, db: MongoDBConnector = Depends(get
 
         lang_name = language_doc.get("language_name", request.language_code)
 
-        # 2. Sanitize language_code for filename use (prevent path traversal)
+        # 3. Sanitize language_code for filename use (prevent path traversal)
         safe_lang = re.sub(r"[^a-z0-9_]", "_", request.language_code.lower())
 
-        # 3. Validate output_dir
+        # 4. Validate output_dir
         real_path = await asyncio.to_thread(resolve_writable_dir, request.output_dir)
 
-        # 4. Single query for all verses — no N+1 per-book loop
-        cursor = db.get_collection(Collection.BIBLE_TEXTS).find(
-            {"language_code": request.language_code},
-            projection={"book_code": 1, "chapter": 1, "verse": 1, "translated_text": 1, "_id": 0},
-            sort=[("book_code", 1), ("chapter", 1), ("verse", 1)],
-        )
-
+        # 5. Group the verses by book (they arrive in book, chapter, verse order)
         books: dict[str, list] = {}
-        async for doc in cursor:
-            books.setdefault(doc["book_code"], []).append(doc)
-
-        # 5. Look up translated book names ($in query, single round-trip)
-        book_names: dict[str, str] = {}
-        if books:
-            name_cursor = db.get_collection(Collection.BIBLE_BOOKS).find(
-                {
-                    "language_code": request.language_code,
-                    "book_code": {"$in": list(books.keys())},
-                },
-                projection={"book_code": 1, "book_name": 1, "_id": 0},
+        for book_code, chapter, verse, translated_text in verse_rows:
+            books.setdefault(book_code, []).append(
+                {"chapter": chapter, "verse": verse, "translated_text": translated_text}
             )
-            async for doc in name_cursor:
-                if doc.get("book_name"):
-                    book_names[doc["book_code"]] = doc["book_name"]
 
         # 6. Write one USFM file per book
         files_written = 0

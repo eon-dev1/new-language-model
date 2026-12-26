@@ -18,9 +18,11 @@ This tool MUST build lookup keys with the exact same form as the builder.
 A mismatch is the most plausible silent-failure mode.
 """
 
+import json
+import sqlite3
 from typing import Any
 
-from constants import Collection
+from db_connector.sqlite_connection import run_db
 from mcp_server.tools.base import (
     ToolError,
     error_response,
@@ -31,19 +33,48 @@ from utils.word_index.tokenizer import tokenize_verse
 # n-gram size — must match utils/phrase_index/builder.py N_PHRASE.
 N_PHRASE = 4
 
-# Input size guards. MAX_TEXT_CHARS is well under the 16 MB BSON ceiling
-# and the LLM's natural per-call budget (~50K chars ≈ a long chapter).
+# Input size guards. MAX_TEXT_CHARS is the LLM's natural per-call budget
+# (~50K chars ≈ a long chapter).
 MAX_TEXT_CHARS = 50_000
-# Bounds the $in payload and the downstream result set. Enforced after
+# Bounds the phrase lookup and the downstream result set. Enforced after
 # dedup so a huge repeated-token blob doesn't slip through.
 MAX_UNIQUE_4GRAMS = 5_000
-# validate_language regex-compiles the value — an arbitrarily long string
-# is a cheap denial vector.
+# Upper bound on a language code. The value is echoed in error messages and
+# bound into a query, so an arbitrarily long string is cheap to send and
+# pointless to process.
 MAX_LANGUAGE_CODE_LEN = 64
+
+_PHRASES_SQL = (
+    "SELECT phrase, n, df, min_word_df, locations FROM phrase_index "
+    "WHERE language_code = ? AND min_word_df <= ? "
+    "AND phrase IN (SELECT value FROM json_each(?)) ORDER BY phrase"
+)
+
+# Verse texts at a set of references, bound as one JSON array of
+# [book_code, chapter, verse] (a candidate set can reach one reference per
+# verse of the language, more than three bound variables each would allow).
+# Written as a row-value IN so the planner probes the bible_texts
+# (language_code, book_code, chapter, verse) unique index once per reference.
+# Do not rewrite it as `bible_texts JOIN json_each(?) ON ...`: the planner then
+# scans every verse of the language and re-reads the whole array for each one
+# (seconds at a thousand references, minutes at ten thousand).
+# Base-language text is in english_text and every row counts; other languages
+# use translated_text and only human-verified rows (English rows hold 0).
+_BASE_TEXTS_SQL = (
+    "SELECT book_code, chapter, verse, english_text FROM bible_texts "
+    "WHERE language_code = ? AND (book_code, chapter, verse) IN "
+    "(SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), "
+    "json_extract(value, '$[2]') FROM json_each(?))"
+)
+_TARGET_TEXTS_SQL = (
+    "SELECT book_code, chapter, verse, translated_text FROM bible_texts "
+    "WHERE language_code = ? AND (book_code, chapter, verse) IN "
+    "(SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), "
+    "json_extract(value, '$[2]') FROM json_each(?)) AND human_verified = 1"
+)
 
 
 async def get_phrase_context(
-    db,
     language_code: str,
     text: str,
     location_text_language: str | None = None,
@@ -58,7 +89,6 @@ async def get_phrase_context(
     appear in the corpus, with verified text at those locations.
 
     Args:
-        db: MongoDBConnector instance
         language_code: Which phrase_index to query. For source-side reuse
             (cross-lingual), pass "english". For intra-target consistency,
             pass the target language code. Must match the language of `text`.
@@ -117,31 +147,29 @@ async def get_phrase_context(
                 {"book_code": book_code, "chapter": chapter, "verse": verse},
             )
 
-        # Validate languages. validate_language is case-insensitive, but the
-        # stored docs are lowercase, so we MUST normalize after validation —
-        # otherwise a caller passing "Bughotu" silently matches zero docs.
-        await validate_language(db, language_code)
+        # Validate languages. validate_language folds case for its own lookup but
+        # leaves our variable alone, and the stored codes are lowercase, so we
+        # MUST normalize after validation — otherwise a caller passing
+        # "Bughotu" silently matches zero rows.
+        await validate_language(language_code)
         language_code = language_code.lower()
 
-        if location_text_language is not None:
-            if location_text_language.lower() != language_code:
-                await validate_language(db, location_text_language)
-            location_text_language = location_text_language.lower()
-        else:
+        if location_text_language is None:
             location_text_language = language_code
+        # Always validated (even when it equals language_code): the returned
+        # document says whether the location language is the base language,
+        # which picks the text column and the verified-only filter.
+        location_language_doc = await validate_language(location_text_language)
+        location_text_language = location_text_language.lower()
+        texts_sql = (
+            _BASE_TEXTS_SQL if location_language_doc.get("is_base_language") else _TARGET_TEXTS_SQL
+        )
 
         # Lowercase book_code on entry so self-ref exclusion matches the
         # stored canonical form. An LLM passing "Leviticus" would otherwise
         # silently miss the exclusion.
         if book_code is not None:
             book_code = book_code.lower()
-
-        # Whether the location-text language uses english_text vs translated_text,
-        # and whether to filter human_verified.
-        languages_col = db.get_collection(Collection.LANGUAGES)
-        loc_lang_doc = await languages_col.find_one({"language_code": location_text_language})
-        loc_is_base = loc_lang_doc.get("is_base_language", False) if loc_lang_doc else False
-        loc_text_field = "english_text" if loc_is_base else "translated_text"
 
         # Tokenize input, generate 4-grams, dedup preserving first-occurrence
         # order. Canonical form MUST match the builder's " ".join(tokens).
@@ -169,90 +197,73 @@ async def get_phrase_context(
                 {"unique_4grams": len(unique_4grams), "max": MAX_UNIQUE_4GRAMS},
             )
 
-        # One batched phrase_index query. Misses (non-recurring phrases) just
-        # don't come back. min_word_df filter piggy-backs on the same query.
-        phrase_col = db.get_collection(Collection.PHRASE_INDEX)
-        phrase_cursor = phrase_col.find(
-            {
-                "language_code": language_code,
-                "phrase": {"$in": unique_4grams},
-                "min_word_df": {"$lte": min_word_df_max},
-            }
-        )
-
-        phrase_docs: list[dict[str, Any]] = [doc async for doc in phrase_cursor]
-
-        if not phrase_docs:
-            return {
-                "phrase_language": language_code,
-                "location_text_language": location_text_language,
-                "self_ref": _self_ref_dict(book_code, chapter, verse),
-                "phrases": [],
-            }
-
-        # For each phrase, take an oversampled candidate slice. Canonical
-        # order is already how locations are stored. The oversample protects
-        # cross-lingual queries where the canonical-first locations may all
-        # be unverified in the target language — which would otherwise
-        # return zero despite verified renderings existing later.
-        oversample = max(3 * max_locations_per_phrase, 30)
-        candidate_refs: set[tuple[str, int, int]] = set()
-        per_phrase_candidates: dict[str, list[dict[str, Any]]] = {}
-
-        for doc in phrase_docs:
-            phrase = doc["phrase"]
-            picks: list[dict[str, Any]] = []
-            for loc in doc.get("locations", []):
-                if (
-                    book_code is not None
-                    and loc["book_code"] == book_code
-                    and loc["chapter"] == chapter
-                    and loc["verse"] == verse
-                ):
-                    continue
-                picks.append(loc)
-                candidate_refs.add((loc["book_code"], loc["chapter"], loc["verse"]))
-                if len(picks) >= oversample:
-                    break
-            per_phrase_candidates[phrase] = picks
-
-        # One batched bible_texts query. $or over the (book_code, chapter,
-        # verse) triples is index-supported by the existing compound unique
-        # index `verse_lookup` on bible_texts. Empty candidate set is
-        # possible if every phrase's locations were the self-ref only.
-        text_map: dict[tuple[str, int, int], str] = {}
-        if candidate_refs:
-            bible_texts = db.get_collection(Collection.BIBLE_TEXTS)
-            or_clauses = [
-                {"book_code": ref[0], "chapter": ref[1], "verse": ref[2]} for ref in candidate_refs
+        def read(
+            conn: sqlite3.Connection,
+        ) -> tuple[list[dict[str, Any]], dict[str, list[dict]], dict[tuple, str]]:
+            # One batched phrase lookup. Misses (non-recurring phrases) just
+            # don't come back. The min_word_df filter rides on the same query.
+            phrase_rows = [
+                {
+                    "phrase": phrase,
+                    "n": n,
+                    "df": df,
+                    "min_word_df": min_word_df,
+                    "locations": json.loads(locations),
+                }
+                for phrase, n, df, min_word_df, locations in conn.execute(
+                    _PHRASES_SQL,
+                    (language_code, min_word_df_max, json.dumps(unique_4grams, ensure_ascii=False)),
+                )
             ]
-            bt_query: dict[str, Any] = {
-                "language_code": location_text_language,
-                "$or": or_clauses,
-            }
-            # Verified-only filter when location text is NOT the base language.
-            # Base language (English) has no human_verified field on records
-            # loaded via load_base_language.py.
-            if not loc_is_base:
-                bt_query["human_verified"] = True
 
-            projection = {
-                "book_code": 1,
-                "chapter": 1,
-                "verse": 1,
-                loc_text_field: 1,
-            }
-            async for bt in bible_texts.find(bt_query, projection):
-                key = (bt["book_code"], bt["chapter"], bt["verse"])
-                text_map[key] = bt.get(loc_text_field, "") or ""
+            # For each phrase, take an oversampled candidate slice of its
+            # stored locations (in book_code, chapter, verse order). The
+            # oversample protects cross-lingual queries where the first
+            # locations may all be unverified in the target language — which
+            # would otherwise return zero despite verified renderings existing
+            # later.
+            oversample = max(3 * max_locations_per_phrase, 30)
+            candidate_refs: set[tuple[str, int, int]] = set()
+            per_phrase_candidates: dict[str, list[dict[str, Any]]] = {}
 
-        # Build result: per phrase, trim to max_locations_per_phrase in
-        # canonical order, drop phrases whose post-trim locations list is
-        # empty. Returning a recurring phrase with zero examples wastes the
-        # AI's tokens and offers no actionable signal.
+            for row in phrase_rows:
+                picks: list[dict[str, Any]] = []
+                for loc in row["locations"]:
+                    if (
+                        book_code is not None
+                        and loc["book_code"] == book_code
+                        and loc["chapter"] == chapter
+                        and loc["verse"] == verse
+                    ):
+                        continue
+                    picks.append(loc)
+                    candidate_refs.add((loc["book_code"], loc["chapter"], loc["verse"]))
+                    if len(picks) >= oversample:
+                        break
+                per_phrase_candidates[row["phrase"]] = picks
+
+            # One batched text lookup for every candidate reference. An empty
+            # candidate set is possible if every phrase's locations were the
+            # self-ref only.
+            text_map: dict[tuple[str, int, int], str] = {}
+            if candidate_refs:
+                refs_json = json.dumps([list(ref) for ref in candidate_refs], ensure_ascii=False)
+                for ref_book, ref_chapter, ref_verse, verse_text in conn.execute(
+                    texts_sql, (location_text_language, refs_json)
+                ):
+                    text_map[(ref_book, ref_chapter, ref_verse)] = verse_text or ""
+
+            return phrase_rows, per_phrase_candidates, text_map
+
+        phrase_rows, per_phrase_candidates, text_map = await run_db(read)
+
+        # Build result: per phrase, trim to max_locations_per_phrase in stored
+        # order, drop phrases whose post-trim locations list is empty.
+        # Returning a recurring phrase with zero examples wastes the AI's
+        # tokens and offers no actionable signal.
         result_phrases: list[dict[str, Any]] = []
-        for doc in phrase_docs:
-            phrase = doc["phrase"]
+        for row in phrase_rows:
+            phrase = row["phrase"]
             enriched: list[dict[str, Any]] = []
             for loc in per_phrase_candidates.get(phrase, []):
                 key = (loc["book_code"], loc["chapter"], loc["verse"])
@@ -275,9 +286,9 @@ async def get_phrase_context(
             result_phrases.append(
                 {
                     "phrase": phrase,
-                    "df": doc["df"],
-                    "min_word_df": doc["min_word_df"],
-                    "n": doc["n"],
+                    "df": row["df"],
+                    "min_word_df": row["min_word_df"],
+                    "n": row["n"],
                     "locations": enriched,
                 }
             )

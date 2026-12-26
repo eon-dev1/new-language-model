@@ -3,7 +3,7 @@
 Core USFM parsing logic for extracting Bible verses.
 
 Parses USFM (Unified Standard Format Markers) files and extracts structured
-verse data suitable for MongoDB import.
+verse data suitable for database import.
 
 
 # Import entire engnet directory
@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 class ParsedVerse:
     """Represents a single parsed verse from a USFM file."""
 
-    book_code: str  # MongoDB book code (e.g., "genesis")
+    book_code: str  # Stored book code (e.g., "genesis")
     book_name: str  # Display name (e.g., "Genesis")
     usfm_code: str  # Original USFM code (e.g., "GEN")
     chapter: int

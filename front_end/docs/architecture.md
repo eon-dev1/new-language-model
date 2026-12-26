@@ -13,7 +13,6 @@ The application follows Electron's dual-process architecture:
 │                                                                     │
 │  main.ts              window creation, app menu, IPC handlers      │
 │  backend-manager.ts   start/stop the FastAPI backend subprocess    │
-│  mongod-manager.ts    start/stop the embedded MongoDB process      │
 │  devtools-manager.ts  startup DevTools preference only —           │
 │                        no cross-session persistence                │
 │  logger.ts            intercepts console.*, writes rotating,       │
@@ -52,7 +51,7 @@ Renderer (api.ts)  ──fetch()──▶  http://127.0.0.1:8221/api  ──▶ 
 
 ## Main Process (`src/main/`)
 
-Startup order in `main.ts` (`app.whenReady()`): start the embedded mongod → start the FastAPI backend subprocess → create the window. Either of the first two failing aborts startup with a dialog.
+Startup order in `main.ts` (`app.whenReady()`): start the FastAPI backend subprocess → create the window. A backend that fails to start aborts startup with a dialog.
 
 ### main.ts
 
@@ -60,7 +59,7 @@ Startup order in `main.ts` (`app.whenReady()`): start the embedded mongod → st
 - **Application menu**: File / Edit / View / Help, built from Electron's built-in roles (`toggleDevTools` lives under View — there's no custom DevTools toggle).
 - **Right-click context menu**: Cut/Copy/Paste/Select All on editable fields, Copy on selected text — wired directly on `webContents`, separate from the application menu.
 - **IPC handlers**: window controls, folder selection, external-URL opening (validated to `https://` only).
-- **Shutdown** (`will-quit`): stops the backend (if we started it), then mongod, then flushes the log file — in that order, since the backend holds the DB connections.
+- **Shutdown** (`will-quit`): stops the backend (if we started it), then flushes the log file.
 
 ```typescript
 mainWindow = new BrowserWindow({
@@ -78,10 +77,6 @@ mainWindow = new BrowserWindow({
 ### backend-manager.ts
 
 Starts/stops the FastAPI backend subprocess (Python, via the repo-root `<repo>/.venv` virtualenv, or `UV_PROJECT_ENVIRONMENT` if set) and polls `/api/check-connection` until it responds before considering it ready. Only manages the process lifecycle — see Data Flow above for how the renderer actually talks to it.
-
-### mongod-manager.ts
-
-Starts/stops the embedded MongoDB process before the backend needs it. Uses a TCP port check (27019) to detect an already-running instance and avoid double-spawning, and clears a stale `WiredTiger.lock` left behind by an unclean shutdown.
 
 ### devtools-manager.ts
 
@@ -151,7 +146,7 @@ webPreferences: {
 
 ### Localhost-Only Backend
 
-The FastAPI backend binds to `127.0.0.1` only — no external network access, and no credentials are transmitted between the renderer and the backend. Authentication is deliberately disabled: this is a local-only desktop app, and MongoDB provides its own authentication layer for database access. This is the single canonical statement of that rationale — other docs link here rather than restating it.
+The FastAPI backend binds to `127.0.0.1` only — no external network access, and no credentials are transmitted between the renderer and the backend. Authentication is deliberately disabled: this is a local-only desktop app. This is the single canonical statement of that rationale — other docs link here rather than restating it.
 
 ### IPC Security
 

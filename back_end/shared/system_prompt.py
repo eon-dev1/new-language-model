@@ -3,7 +3,7 @@ System prompt for the NLM chat assistant.
 
 Single source of truth. Edit prompts/system-prompt.md to tune LLM behavior.
 This is the static instruction set — it does not contain data.
-Data context from MongoDB is assembled separately by utils/chat_context.py.
+Data context from SQLite is assembled separately by utils/chat_context.py.
 """
 
 import logging

@@ -1,12 +1,12 @@
 # usfm_book_codes.py
 """
-USFM 3-letter book code mapping to MongoDB book codes.
+USFM 3-letter book code mapping to stored book codes.
 
 Maps standard USFM book identifiers (e.g., GEN, MAT) to the internal
-MongoDB book_code format (e.g., genesis, matthew) used in the NLM database.
+Stored book_code format (e.g., genesis, matthew) used in the NLM database.
 """
 
-# USFM 3-letter codes to MongoDB book_code mapping
+# USFM 3-letter codes to stored book_code mapping
 # Format: USFM_CODE -> (book_code, display_name)
 USFM_BOOK_DATA = {
     # Old Testament (39 books)
@@ -95,13 +95,13 @@ OT_BOOK_CODES = [book_code for book_code, _ in list(USFM_BOOK_DATA.values())[:_N
 
 def usfm_code_to_book_code(usfm_code: str) -> str | None:
     """
-    Convert USFM 3-letter code to MongoDB book_code.
+    Convert USFM 3-letter code to the stored book_code.
 
     Args:
         usfm_code: USFM book identifier (e.g., "GEN", "MAT")
 
     Returns:
-        MongoDB book_code (e.g., "genesis", "matthew") or None if not found
+        Stored book_code (e.g., "genesis", "matthew") or None if not found
     """
     return USFM_TO_BOOK_CODE.get(usfm_code.upper())
 
@@ -121,10 +121,10 @@ def usfm_code_to_book_name(usfm_code: str) -> str | None:
 
 def book_code_to_usfm_code(book_code: str) -> str | None:
     """
-    Convert MongoDB book_code to USFM 3-letter code.
+    Convert stored book_code to USFM 3-letter code.
 
     Args:
-        book_code: MongoDB book code (e.g., "genesis", "matthew")
+        book_code: Stored book code (e.g., "genesis", "matthew")
 
     Returns:
         USFM code (e.g., "GEN", "MAT") or None if not found
@@ -134,13 +134,13 @@ def book_code_to_usfm_code(book_code: str) -> str | None:
 
 def book_name_to_book_code(book_name: str) -> str | None:
     """
-    Convert display book name to MongoDB book_code.
+    Convert display book name to the stored book_code.
 
     Args:
         book_name: Display name (e.g., "Genesis", "1 Samuel")
 
     Returns:
-        MongoDB book_code (e.g., "genesis", "1_samuel") or None if not found
+        Stored book_code (e.g., "genesis", "1_samuel") or None if not found
     """
     usfm_code = BOOK_NAME_TO_USFM.get(book_name)
     if usfm_code:
@@ -159,7 +159,7 @@ def get_all_usfm_codes() -> list[str]:
 
 
 def get_all_book_codes() -> list[str]:
-    """Get all MongoDB book codes in canonical order."""
+    """Get all stored book codes in canonical order."""
     return [data[0] for data in USFM_BOOK_DATA.values()]
 
 

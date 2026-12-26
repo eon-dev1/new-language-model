@@ -1,17 +1,19 @@
 """
 NLM Database MCP Server
 
-Exposes MongoDB collections to Claude Code/Desktop for AI-assisted
+Exposes the NLM SQLite database to Claude Code/Desktop for AI-assisted
 dictionary generation, grammar analysis, and translation verification.
 
 Run with: python -m mcp_server.server
 """
 
+import asyncio
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from db_connector.connection import MongoDBConnector
+from db_connector.sqlite_connection import run_db
+from db_connector.sqlite_schema import initialize_database
 from shared.logging_setup import install_logging
 
 install_logging()
@@ -42,20 +44,6 @@ from mcp_server.tools.word_index import get_words_not_in_dictionary as _get_word
 # Initialize MCP server
 mcp = FastMCP("nlm-database")
 
-# Global database connector (initialized on first use)
-_db: MongoDBConnector | None = None
-
-
-async def get_db() -> MongoDBConnector:
-    """Get database connector, initializing if needed."""
-    global _db  # noqa: PLW0603 -- one lazily created connector per MCP server process
-    if _db is None:
-        connector = MongoDBConnector()
-        await connector.connect()
-        _db = connector
-    return _db
-
-
 # =============================================================================
 # Language Tools
 # =============================================================================
@@ -69,8 +57,7 @@ async def list_languages() -> dict[str, Any]:
     Returns list of languages with their codes, names, status,
     and progress information for human and AI translations.
     """
-    db = await get_db()
-    return await _list_languages(db)
+    return await _list_languages()
 
 
 @mcp.tool()
@@ -83,8 +70,7 @@ async def get_language_info(language_code: str) -> dict[str, Any]:
 
     Returns full language document including translation levels and metadata.
     """
-    db = await get_db()
-    return await _get_language_info(db, language_code)
+    return await _get_language_info(language_code)
 
 
 # =============================================================================
@@ -102,8 +88,7 @@ async def list_bible_books(language_code: str) -> dict[str, Any]:
 
     Returns books sorted by canonical order (1-66) with chapter counts.
     """
-    db = await get_db()
-    return await _list_bible_books(db, language_code)
+    return await _list_bible_books(language_code)
 
 
 @mcp.tool()
@@ -122,8 +107,7 @@ async def get_chapter(
 
     Returns verses with text and human_verified status (non-English only).
     """
-    db = await get_db()
-    return await _get_chapter(db, language_code, book_code, chapter)
+    return await _get_chapter(language_code, book_code, chapter)
 
 
 @mcp.tool()
@@ -149,8 +133,7 @@ async def get_bible_chunk(
     Returns verses with pagination info (total, offset, limit).
     Or if save_to_file: {"saved_to": path, "record_count": N, "filename": str}
     """
-    db = await get_db()
-    return await _get_bible_chunk(db, language_code, book_code, offset, limit, save_to_file)
+    return await _get_bible_chunk(language_code, book_code, offset, limit, save_to_file)
 
 
 @mcp.tool()
@@ -190,9 +173,8 @@ async def save_bible_batches(
         save_bible_batches("bughotu", batch_start=5, batch_end=10)  # Save batches 5-10
         save_bible_batches("english", batch_size=250, filename_prefix="eng_export")
     """
-    db = await get_db()
     return await _save_bible_batches(
-        db, language_code, batch_size, batch_start, batch_end, book_code, filename_prefix
+        language_code, batch_size, batch_start, batch_end, book_code, filename_prefix
     )
 
 
@@ -237,9 +219,8 @@ async def get_parallel_verses(
         get_parallel_verses(["english", "bughotu"], "genesis", 1)
         get_parallel_verses(["english", "heb", "bughotu"], "john", 3, verse_start=16, verse_end=21)
     """
-    db = await get_db()
     return await _get_parallel_verses(
-        db, language_codes, book_code, chapter, verse_start, verse_end, save_to_file
+        language_codes, book_code, chapter, verse_start, verse_end, save_to_file
     )
 
 
@@ -266,8 +247,7 @@ async def list_dictionary_entries(
 
     Returns entries with pagination info.
     """
-    db = await get_db()
-    return await _list_dictionary_entries(db, language_code, offset, limit, search)
+    return await _list_dictionary_entries(language_code, offset, limit, search)
 
 
 @mcp.tool()
@@ -280,12 +260,11 @@ async def get_dictionary_entry(
 
     Args:
         language_code: Language code (e.g., 'heb', 'kope')
-        word: Word to look up (exact match)
+        word: Word to look up (case and surrounding spaces are ignored)
 
     Returns entry with definition, part of speech, and examples.
     """
-    db = await get_db()
-    return await _get_dictionary_entry(db, language_code, word)
+    return await _get_dictionary_entry(language_code, word)
 
 
 @mcp.tool()
@@ -303,8 +282,7 @@ async def upsert_dictionary_entries(
     Returns counts of created and updated entries.
     Each entry must have: word, definition, part_of_speech (optional: examples)
     """
-    db = await get_db()
-    return await _upsert_dictionary_entries(db, language_code, entries)
+    return await _upsert_dictionary_entries(language_code, entries)
 
 
 # =============================================================================
@@ -323,8 +301,7 @@ async def list_grammar_categories(language_code: str) -> dict[str, Any]:
     Returns 5 categories: phonology, morphology, syntax, semantics, discourse.
     Each shows has_content boolean indicating if populated.
     """
-    db = await get_db()
-    return await _list_grammar_categories(db, language_code)
+    return await _list_grammar_categories(language_code)
 
 
 @mcp.tool()
@@ -341,8 +318,7 @@ async def get_grammar_category(
 
     Returns category with description, subcategories, notes, and examples.
     """
-    db = await get_db()
-    return await _get_grammar_category(db, language_code, category)
+    return await _get_grammar_category(language_code, category)
 
 
 @mcp.tool()
@@ -361,8 +337,7 @@ async def update_grammar_category(
 
     Returns success status and timestamp.
     """
-    db = await get_db()
-    return await _update_grammar_category(db, language_code, category, content)
+    return await _update_grammar_category(language_code, category, content)
 
 
 # =============================================================================
@@ -389,8 +364,7 @@ async def get_word_index(
     Returns word statistics: total_count, book_count, chapter_count,
     in_dictionary flag, first_seen location, and occurrence details.
     """
-    db = await get_db()
-    return await _get_word_index(db, language_code, word, include_occurrences, max_occurrences)
+    return await _get_word_index(language_code, word, include_occurrences, max_occurrences)
 
 
 @mcp.tool()
@@ -410,8 +384,7 @@ async def get_words_not_in_dictionary(
     Returns list of words sorted by frequency (descending), with counts.
     Useful for prioritizing dictionary work.
     """
-    db = await get_db()
-    return await _get_words_not_in_dictionary(db, language_code, min_frequency, limit)
+    return await _get_words_not_in_dictionary(language_code, min_frequency, limit)
 
 
 @mcp.tool()
@@ -429,8 +402,7 @@ async def get_word_frequency_list(
     Returns list of words sorted by frequency (descending) with counts
     and in_dictionary status.
     """
-    db = await get_db()
-    return await _get_word_frequency_list(db, language_code, top_n)
+    return await _get_word_frequency_list(language_code, top_n)
 
 
 # =============================================================================
@@ -473,9 +445,7 @@ async def get_phrase_context(
     Returns phrases ordered by min_word_df asc, df desc. Empty is a normal
     result.
     """
-    db = await get_db()
     return await _get_phrase_context(
-        db,
         language_code,
         text,
         location_text_language,
@@ -504,10 +474,9 @@ async def list_language_notes(
         language_code: Language code (e.g., 'heb', 'bughotu')
         limit: Max notes to return (default 50, max 100)
 
-    Returns notes with id, text, created_at, updated_at, plus count and total.
+    Returns notes with id, title, text, created_at, updated_at, plus count and total.
     """
-    db = await get_db()
-    return await _list_language_notes(db, language_code, limit)
+    return await _list_language_notes(language_code, limit)
 
 
 @mcp.tool()
@@ -526,8 +495,7 @@ async def search_language_notes(
 
     Returns matching notes sorted by most recently modified.
     """
-    db = await get_db()
-    return await _search_language_notes(db, language_code, search_term, limit)
+    return await _search_language_notes(language_code, search_term, limit)
 
 
 @mcp.tool()
@@ -548,8 +516,7 @@ async def list_correction_log(
 
     Returns entries sorted by created_at DESC with pagination metadata.
     """
-    db = await get_db()
-    return await _list_correction_log(db, language_code, content_type, page, page_size)
+    return await _list_correction_log(language_code, content_type, page, page_size)
 
 
 @mcp.tool()
@@ -570,8 +537,7 @@ async def search_correction_log(
 
     Returns matching entries sorted by created_at DESC.
     """
-    db = await get_db()
-    return await _search_correction_log(db, language_code, search_term, content_type, limit)
+    return await _search_correction_log(language_code, search_term, content_type, limit)
 
 
 # =============================================================================
@@ -581,6 +547,17 @@ async def search_correction_log(
 
 if __name__ == "__main__":
     import sys
+
+    # Create the SQLite schema and seed required rows (idempotent). It must run
+    # here, before mcp.run, which owns the event loop from then on; and before
+    # the banner, so a failed initialization never prints "waiting for client
+    # connection". A failure is fatal: a traceback on stderr and exit code 1, so
+    # the MCP client reports the server as failed. Not wrapped in
+    # asyncio.wait_for, for the same reason as the backend's lifespan: a
+    # cancelled run_db leaves it unknown whether the write committed. In
+    # __main__ rather than a FastMCP lifespan hook so it runs once per process,
+    # not once per session, and importing this module (as tests do) runs nothing.
+    asyncio.run(run_db(initialize_database, write=True))
 
     # Print to stderr (stdout is reserved for MCP JSON-RPC)
     tool_count = len(mcp._tool_manager._tools)

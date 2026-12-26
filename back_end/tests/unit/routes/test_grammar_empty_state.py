@@ -7,7 +7,7 @@ Verifies that:
 2. POST creates grammar document if missing (upsert pattern)
 3. Updating categories from empty state succeeds end-to-end
 
-These tests use the real MongoDB connection via fixtures.
+These tests run against a temporary SQLite database, one per test.
 """
 
 import pytest
@@ -17,12 +17,18 @@ from httpx import AsyncClient
 VALID_CATEGORIES = ["phonology", "morphology", "syntax", "semantics", "discourse"]
 
 
+@pytest.fixture
+def grammar_language() -> str:
+    """A language code in stored form; each test has its own empty database."""
+    return "test_lang_abcd1234"
+
+
 class TestGrammarEmptyStateGET:
     """Tests for GET /api/grammar/{language}/categories with empty state."""
 
     @pytest.mark.asyncio
     async def test_get_categories_returns_shells_when_no_documents(
-        self, async_client: AsyncClient, clean_test_language: str
+        self, sqlite_client: AsyncClient, grammar_language: str
     ):
         """
         GET should return 5 empty category shells, not 404, when no grammar exists.
@@ -37,7 +43,7 @@ class TestGrammarEmptyStateGET:
                 "count": 5
             }
         """
-        response = await async_client.get(f"/api/grammar/{clean_test_language}/categories")
+        response = await sqlite_client.get(f"/api/grammar/{grammar_language}/categories")
 
         # Should NOT return 404
         assert response.status_code == 200, (
@@ -45,7 +51,7 @@ class TestGrammarEmptyStateGET:
         )
 
         data = response.json()
-        assert data["language_code"] == clean_test_language
+        assert data["language_code"] == grammar_language
         assert data["count"] == 5
         assert len(data["categories"]) == 5
 
@@ -56,10 +62,10 @@ class TestGrammarEmptyStateGET:
 
     @pytest.mark.asyncio
     async def test_get_categories_empty_shells_have_empty_defaults(
-        self, async_client: AsyncClient, clean_test_language: str
+        self, sqlite_client: AsyncClient, grammar_language: str
     ):
         """Empty category shells should have empty default values."""
-        response = await async_client.get(f"/api/grammar/{clean_test_language}/categories")
+        response = await sqlite_client.get(f"/api/grammar/{grammar_language}/categories")
 
         assert response.status_code == 200
         data = response.json()
@@ -79,7 +85,7 @@ class TestGrammarEmptyStatePOST:
 
     @pytest.mark.asyncio
     async def test_post_category_creates_grammar_document_if_missing(
-        self, async_client: AsyncClient, clean_test_language: str
+        self, sqlite_client: AsyncClient, grammar_language: str
     ):
         """
         POST should create grammar document when none exists (upsert pattern).
@@ -99,8 +105,8 @@ class TestGrammarEmptyStatePOST:
             ],
         }
 
-        response = await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
+        response = await sqlite_client.post(
+            f"/api/grammar/{grammar_language}/categories/phonology", json=category_data
         )
 
         # Should NOT return 404
@@ -115,7 +121,7 @@ class TestGrammarEmptyStatePOST:
 
     @pytest.mark.asyncio
     async def test_post_category_content_persists(
-        self, async_client: AsyncClient, clean_test_language: str
+        self, sqlite_client: AsyncClient, grammar_language: str
     ):
         """
         Content saved via POST should be retrievable via GET.
@@ -142,14 +148,14 @@ class TestGrammarEmptyStatePOST:
             ],
         }
 
-        post_response = await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
+        post_response = await sqlite_client.post(
+            f"/api/grammar/{grammar_language}/categories/phonology", json=category_data
         )
 
         assert post_response.status_code == 200, f"POST failed: {post_response.text}"
 
         # Verify via GET
-        get_response = await async_client.get(f"/api/grammar/{clean_test_language}/categories")
+        get_response = await sqlite_client.get(f"/api/grammar/{grammar_language}/categories")
         data = get_response.json()
 
         # Find phonology category
@@ -168,7 +174,7 @@ class TestGrammarEmptyStatePOST:
 
     @pytest.mark.asyncio
     async def test_post_multiple_categories_from_empty_state(
-        self, async_client: AsyncClient, clean_test_language: str
+        self, sqlite_client: AsyncClient, grammar_language: str
     ):
         """
         Should be able to update multiple categories starting from empty state.
@@ -201,13 +207,13 @@ class TestGrammarEmptyStatePOST:
         ]
 
         for category_name, content in updates:
-            response = await async_client.post(
-                f"/api/grammar/{clean_test_language}/categories/{category_name}", json=content
+            response = await sqlite_client.post(
+                f"/api/grammar/{grammar_language}/categories/{category_name}", json=content
             )
             assert response.status_code == 200, f"Failed to update {category_name}: {response.text}"
 
         # Verify all updates persisted
-        get_response = await async_client.get(f"/api/grammar/{clean_test_language}/categories")
+        get_response = await sqlite_client.get(f"/api/grammar/{grammar_language}/categories")
         data = get_response.json()
 
         for category_name, content in updates:
@@ -221,7 +227,7 @@ class TestSubcategoryVerification:
 
     @pytest.mark.asyncio
     async def test_verify_subcategory_success(
-        self, async_client: AsyncClient, clean_test_language: str
+        self, sqlite_client: AsyncClient, grammar_language: str
     ):
         """
         Should be able to verify individual subcategories.
@@ -246,14 +252,14 @@ class TestSubcategoryVerification:
             "examples": [],
         }
 
-        post_response = await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
+        post_response = await sqlite_client.post(
+            f"/api/grammar/{grammar_language}/categories/phonology", json=category_data
         )
         assert post_response.status_code == 200, f"Setup failed: {post_response.text}"
 
         # Verify the first subcategory
-        verify_response = await async_client.patch(
-            f"/api/grammar/{clean_test_language}/categories/phonology/subcategories/0/verify",
+        verify_response = await sqlite_client.patch(
+            f"/api/grammar/{grammar_language}/categories/phonology/subcategories/0/verify",
             json={"human_verified": True},
         )
         assert verify_response.status_code == 200, f"Verify failed: {verify_response.text}"
@@ -265,7 +271,7 @@ class TestSubcategoryVerification:
         assert verify_data["human_verified"] is True
 
         # Verify persisted in GET
-        get_response = await async_client.get(f"/api/grammar/{clean_test_language}/categories")
+        get_response = await sqlite_client.get(f"/api/grammar/{grammar_language}/categories")
         data = get_response.json()
         phonology = next((c for c in data["categories"] if c["name"] == "phonology"), None)
 
@@ -274,7 +280,7 @@ class TestSubcategoryVerification:
 
     @pytest.mark.asyncio
     async def test_verify_subcategory_invalid_index(
-        self, async_client: AsyncClient, clean_test_language: str
+        self, sqlite_client: AsyncClient, grammar_language: str
     ):
         """
         Should return 400 for out-of-range subcategory index.
@@ -289,13 +295,13 @@ class TestSubcategoryVerification:
             "examples": [],
         }
 
-        await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
+        await sqlite_client.post(
+            f"/api/grammar/{grammar_language}/categories/phonology", json=category_data
         )
 
         # Try to verify index 5 (out of range)
-        response = await async_client.patch(
-            f"/api/grammar/{clean_test_language}/categories/phonology/subcategories/5/verify",
+        response = await sqlite_client.patch(
+            f"/api/grammar/{grammar_language}/categories/phonology/subcategories/5/verify",
             json={"human_verified": True},
         )
         assert response.status_code == 400
@@ -303,7 +309,7 @@ class TestSubcategoryVerification:
 
     @pytest.mark.asyncio
     async def test_verify_subcategory_toggle_off(
-        self, async_client: AsyncClient, clean_test_language: str
+        self, sqlite_client: AsyncClient, grammar_language: str
     ):
         """
         Should be able to un-verify a subcategory.
@@ -317,26 +323,26 @@ class TestSubcategoryVerification:
             "examples": [],
         }
 
-        await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
+        await sqlite_client.post(
+            f"/api/grammar/{grammar_language}/categories/phonology", json=category_data
         )
 
         # Verify it
-        await async_client.patch(
-            f"/api/grammar/{clean_test_language}/categories/phonology/subcategories/0/verify",
+        await sqlite_client.patch(
+            f"/api/grammar/{grammar_language}/categories/phonology/subcategories/0/verify",
             json={"human_verified": True},
         )
 
         # Un-verify it
-        response = await async_client.patch(
-            f"/api/grammar/{clean_test_language}/categories/phonology/subcategories/0/verify",
+        response = await sqlite_client.patch(
+            f"/api/grammar/{grammar_language}/categories/phonology/subcategories/0/verify",
             json={"human_verified": False},
         )
         assert response.status_code == 200
         assert response.json()["human_verified"] is False
 
         # Verify persisted
-        get_response = await async_client.get(f"/api/grammar/{clean_test_language}/categories")
+        get_response = await sqlite_client.get(f"/api/grammar/{grammar_language}/categories")
         data = get_response.json()
         phonology = next((c for c in data["categories"] if c["name"] == "phonology"), None)
         assert phonology["subcategories"][0]["human_verified"] is False
@@ -346,7 +352,7 @@ class TestNoteVerification:
     """Tests for PATCH /api/grammar/{language}/categories/{category}/notes/{index}/verify."""
 
     @pytest.mark.asyncio
-    async def test_verify_note_success(self, async_client: AsyncClient, clean_test_language: str):
+    async def test_verify_note_success(self, sqlite_client: AsyncClient, grammar_language: str):
         """
         Should be able to verify individual notes.
         """
@@ -360,14 +366,14 @@ class TestNoteVerification:
             "examples": [],
         }
 
-        post_response = await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
+        post_response = await sqlite_client.post(
+            f"/api/grammar/{grammar_language}/categories/phonology", json=category_data
         )
         assert post_response.status_code == 200, f"Setup failed: {post_response.text}"
 
         # Verify the first note
-        verify_response = await async_client.patch(
-            f"/api/grammar/{clean_test_language}/categories/phonology/notes/0/verify",
+        verify_response = await sqlite_client.patch(
+            f"/api/grammar/{grammar_language}/categories/phonology/notes/0/verify",
             json={"human_verified": True},
         )
         assert verify_response.status_code == 200, f"Verify failed: {verify_response.text}"
@@ -378,7 +384,7 @@ class TestNoteVerification:
         assert verify_data["human_verified"] is True
 
         # Verify persisted in GET
-        get_response = await async_client.get(f"/api/grammar/{clean_test_language}/categories")
+        get_response = await sqlite_client.get(f"/api/grammar/{grammar_language}/categories")
         data = get_response.json()
         phonology = next((c for c in data["categories"] if c["name"] == "phonology"), None)
 
@@ -387,7 +393,7 @@ class TestNoteVerification:
 
     @pytest.mark.asyncio
     async def test_verify_note_invalid_index(
-        self, async_client: AsyncClient, clean_test_language: str
+        self, sqlite_client: AsyncClient, grammar_language: str
     ):
         """
         Should return 400 for out-of-range note index.
@@ -402,13 +408,13 @@ class TestNoteVerification:
             "examples": [],
         }
 
-        await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
+        await sqlite_client.post(
+            f"/api/grammar/{grammar_language}/categories/phonology", json=category_data
         )
 
         # Try to verify index 5 (out of range)
-        response = await async_client.patch(
-            f"/api/grammar/{clean_test_language}/categories/phonology/notes/5/verify",
+        response = await sqlite_client.patch(
+            f"/api/grammar/{grammar_language}/categories/phonology/notes/5/verify",
             json={"human_verified": True},
         )
         assert response.status_code == 400
@@ -419,9 +425,7 @@ class TestExampleVerification:
     """Tests for PATCH /api/grammar/{language}/categories/{category}/examples/{index}/verify."""
 
     @pytest.mark.asyncio
-    async def test_verify_example_success(
-        self, async_client: AsyncClient, clean_test_language: str
-    ):
+    async def test_verify_example_success(self, sqlite_client: AsyncClient, grammar_language: str):
         """
         Should be able to verify individual examples.
         """
@@ -445,14 +449,14 @@ class TestExampleVerification:
             ],
         }
 
-        post_response = await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
+        post_response = await sqlite_client.post(
+            f"/api/grammar/{grammar_language}/categories/phonology", json=category_data
         )
         assert post_response.status_code == 200, f"Setup failed: {post_response.text}"
 
         # Verify the first example
-        verify_response = await async_client.patch(
-            f"/api/grammar/{clean_test_language}/categories/phonology/examples/0/verify",
+        verify_response = await sqlite_client.patch(
+            f"/api/grammar/{grammar_language}/categories/phonology/examples/0/verify",
             json={"human_verified": True},
         )
         assert verify_response.status_code == 200, f"Verify failed: {verify_response.text}"
@@ -463,7 +467,7 @@ class TestExampleVerification:
         assert verify_data["human_verified"] is True
 
         # Verify persisted in GET
-        get_response = await async_client.get(f"/api/grammar/{clean_test_language}/categories")
+        get_response = await sqlite_client.get(f"/api/grammar/{grammar_language}/categories")
         data = get_response.json()
         phonology = next((c for c in data["categories"] if c["name"] == "phonology"), None)
 
@@ -472,7 +476,7 @@ class TestExampleVerification:
 
     @pytest.mark.asyncio
     async def test_verify_example_invalid_index(
-        self, async_client: AsyncClient, clean_test_language: str
+        self, sqlite_client: AsyncClient, grammar_language: str
     ):
         """
         Should return 400 for out-of-range example index.
@@ -487,13 +491,13 @@ class TestExampleVerification:
             ],
         }
 
-        await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
+        await sqlite_client.post(
+            f"/api/grammar/{grammar_language}/categories/phonology", json=category_data
         )
 
         # Try to verify index 5 (out of range)
-        response = await async_client.patch(
-            f"/api/grammar/{clean_test_language}/categories/phonology/examples/5/verify",
+        response = await sqlite_client.patch(
+            f"/api/grammar/{grammar_language}/categories/phonology/examples/5/verify",
             json={"human_verified": True},
         )
         assert response.status_code == 400
@@ -501,7 +505,7 @@ class TestExampleVerification:
 
     @pytest.mark.asyncio
     async def test_verify_example_toggle_off(
-        self, async_client: AsyncClient, clean_test_language: str
+        self, sqlite_client: AsyncClient, grammar_language: str
     ):
         """
         Should be able to un-verify an example.
@@ -515,26 +519,26 @@ class TestExampleVerification:
             ],
         }
 
-        await async_client.post(
-            f"/api/grammar/{clean_test_language}/categories/phonology", json=category_data
+        await sqlite_client.post(
+            f"/api/grammar/{grammar_language}/categories/phonology", json=category_data
         )
 
         # Verify it
-        await async_client.patch(
-            f"/api/grammar/{clean_test_language}/categories/phonology/examples/0/verify",
+        await sqlite_client.patch(
+            f"/api/grammar/{grammar_language}/categories/phonology/examples/0/verify",
             json={"human_verified": True},
         )
 
         # Un-verify it
-        response = await async_client.patch(
-            f"/api/grammar/{clean_test_language}/categories/phonology/examples/0/verify",
+        response = await sqlite_client.patch(
+            f"/api/grammar/{grammar_language}/categories/phonology/examples/0/verify",
             json={"human_verified": False},
         )
         assert response.status_code == 200
         assert response.json()["human_verified"] is False
 
         # Verify persisted
-        get_response = await async_client.get(f"/api/grammar/{clean_test_language}/categories")
+        get_response = await sqlite_client.get(f"/api/grammar/{grammar_language}/categories")
         data = get_response.json()
         phonology = next((c for c in data["categories"] if c["name"] == "phonology"), None)
         assert phonology["examples"][0]["human_verified"] is False
