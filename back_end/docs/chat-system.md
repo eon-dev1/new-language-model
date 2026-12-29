@@ -1,61 +1,8 @@
 # Chat & AI Translation System
 
-## Overview
-
-The NLM backend provides AI-assisted translation through two streaming endpoints:
-
-1. **General chat** (`POST /api/chat/stream`) — open-ended conversation with tool access to all project data
-2. **Verse translation** (`POST /api/verses/.../translate-stream`, `translate-batch-stream`, `translate-batch-resume`) — focused translation workflow with approval gate per verse
-
-Both share the same core infrastructure: an LLM provider abstraction, a streaming tool-use loop, and a tool registry.
-
-## Architecture
-
-```
-Frontend (ChatDrawer / BibleReader)
-    |
-    | POST /api/chat/stream  or  /api/verses/.../translate-*-stream
-    | (SSE — Server-Sent Events)
-    v
-+--------------------------------------------------+
-|  routes/chat.py  or  routes/translate.py          |
-|  - Assembles system prompt and context            |
-|  - Gets provider from config                      |
-|  - Calls run_tool_loop()                          |
-+--------------------------------------------------+
-    |
-    v
-+--------------------------------------------------+
-|  shared/llm_tool_loop.py                          |
-|  - Async generator yielding SSE events            |
-|  - Executes read tools automatically              |
-|  - Pauses on write tools for approval             |
-|  - Three-layer context budget                     |
-+--------------------------------------------------+
-    |                         |
-    v                         v
-+------------------+  +------------------+
-| utils/           |  | shared/          |
-| llm_provider.py  |  | tool_registry.py |
-| - Anthropic SDK  |  | - tool defs      |
-| - OpenRouter     |  | - read/write     |
-| - Local LLM      |  | - dispatch       |
-+------------------+  +------------------+
-                              |
-                              v
-                      database (via MCP tool implementations)
-```
-
 ## LLM Provider (`utils/llm_provider.py`)
 
 `get_provider()` returns the right provider class based on `llm_provider` in `~/.nlm/chat_config.json`.
-
-| Provider | Class | Notes |
-|----------|-------|-------|
-| `"openrouter"` | `AnthropicProvider` (non-Qwen) or `OpenAIProvider` (Qwen) | Routes through `https://openrouter.ai/api`; Qwen models use the OpenAI-compatible endpoint via `utils/openai_provider.py` |
-| `"local"` | `AnthropicProvider` | Points to a local llama.cpp server; llama.cpp supports `/v1/messages` natively |
-
-**Thinking support**: When enabled, uses beta header `interleaved-thinking-2025-05-14` with a budget of 8,000 tokens and max output of 16,192 tokens. Auto-disabled for local providers and Haiku models.
 
 **Configuration** is loaded from `~/.nlm/chat_config.json` via `shared/chat_config.py`.
 
@@ -80,16 +27,9 @@ The config file is auto-created with defaults on first access. Permissions: dire
 
 When any budget is exceeded, the loop emits a notification and stops.
 
-### Write-Tool Approval Gate
+### Write-Tool Approvals
 
-Tools are classified as **read** or **write** in the tool registry. Read tools execute automatically. When the LLM requests a write tool:
-
-1. Read tools in the same batch execute normally
-2. The first write tool triggers a `tool_approval` SSE event
-3. The stream pauses (returns `done` event)
-4. Frontend displays the proposed action for user review
-5. User approves or rejects via `POST /api/chat/tool-result`
-6. The loop resumes with the decision
+Tools are classified as **read** or **write** in the tool registry. Read tools execute automatically.
 
 Per-tool-result truncation: each result is capped at 25K characters with boundary-aware JSON cutting.
 
@@ -102,15 +42,6 @@ Tools are sourced from MCP server implementations (see `_TOOL_DEFINITIONS` in `s
 | `readonly: true` | Executes without approval (default) |
 | `readonly: false` | Requires user approval before execution |
 | `translation_only: true` | Excluded by default; only included when caller passes `translation_only=True` |
-
-Both general chat and translation endpoints pass `translation_only=True`, so `propose_verse_translation` is available in both contexts. The flag exists so that other future callers (e.g., a read-only query mode) can exclude it.
-
-**Write tools** (require approval):
-- `upsert_dictionary_entries`
-- `update_grammar_category`
-- `propose_verse_translation`
-
-`get_tools()` accepts `readonly` and `translation_only` filters. `call_tool()` dispatches to the underlying MCP tool function.
 
 ## SSE Event Protocol
 
@@ -175,26 +106,5 @@ The `_messages_snapshot_gen()` wrapper intercepts `tool_approval` events from `r
 
 ## Skills
 
-Skill files live in `back_end/prompts/skills/`. Three patterns exist:
+Skill files live in `back_end/prompts/skills/`
 
-| Skill | Files | Discoverable | Injection |
-|-------|-------|-------------|-----------|
-| `generate-dictionary-entries` | `skill.json` + `SKILL.md` | Yes (via `GET /api/chat/skills`) | User-triggered |
-| `translation-triologue` | `SKILL.md` only | No | Auto-injected when `chat_mode == "think_harder"` |
-| `verse-translation` | `SKILL.md` only | No | Auto-loaded at startup into the translate route system prompt |
-
-When `think_harder` mode is active, the triologue skill content is appended to the last user message before sending to the LLM.
-
-## Key Source Files
-
-| File | Purpose |
-|------|---------|
-| `shared/llm_tool_loop.py` | Shared streaming tool-use loop |
-| `utils/llm_provider.py` | LLM provider abstraction (OpenRouter, local) |
-| `utils/openai_provider.py` | OpenAI-compatible provider for Qwen models via OpenRouter |
-| `shared/tool_registry.py` | Tool definitions, dispatch, read/write classification |
-| `shared/chat_config.py` | `~/.nlm/chat_config.json` management |
-| `routes/chat.py` | Chat streaming + tool-result endpoints |
-| `routes/translate.py` | Single + batch translation endpoints |
-| `utils/chat_context.py` | Assembles database context for system prompt |
-| `shared/system_prompt.py` | Static system prompt for general chat |

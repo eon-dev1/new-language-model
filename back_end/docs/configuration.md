@@ -37,12 +37,6 @@ The chat/translation system stores LLM provider settings in a JSON file outside 
 | `thinking_enabled` | `true` | Enable extended thinking for supported models |
 | `dev_features` | `{}` | Developer feature flags (see below) |
 
-**`dev_features` flags:**
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `book_of_enoch` | `false` | Enables 1 Enoch as book 67 in the canon. Intended for the rare scenario where a developer knows a low-resource language but it already has both Old and New Testament translations, which could be in the model's training data already. The book of Enoch has a chapter/verse structure and is less likely to be translated into any low resource language |
-
 You can configure this in the app under **Chat Settings** (the gear icon in the chat drawer) or by editing the file directly.
 
 See [chat-system.md](./chat-system.md) for full details on the AI/chat architecture.
