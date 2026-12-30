@@ -5,9 +5,6 @@ TDD: These tests verify the MCP server setup and tool registration.
 Run with: pytest tests/unit/mcp_server/test_server_wiring.py -v
 """
 
-import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
-
 
 class TestServerSetup:
     """Tests for MCP server initialization"""
@@ -134,13 +131,3 @@ class TestToolSchemas:
         assert "language_code" in required
         assert "book_code" in required
         assert "chapter" in required
-
-
-class TestDatabaseConnection:
-    """Tests for database connection handling"""
-
-    def test_get_db_function_exists(self):
-        """get_db function exists for dependency injection"""
-        from mcp_server.server import get_db
-
-        assert callable(get_db)

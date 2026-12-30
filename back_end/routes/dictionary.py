@@ -6,82 +6,159 @@ Provides endpoints to:
 - Fetch dictionary entries for a language
 - Create/update dictionary entries
 - Update human_verified status for entries
+- Delete entries
+
+Also home to the two dictionary writes shared with the MCP upsert tool
+(``get_or_create_dictionary_id`` and ``upsert_entry``), so a dictionary row and
+an entry row are written the same way whichever path saves them.
 """
 
-from fastapi import APIRouter, HTTPException, Path, Body, Depends
-from pydantic import BaseModel, Field, ConfigDict
-from typing import Annotated, List, Optional
-from datetime import datetime, timezone
+import json
 import logging
+import sqlite3
+import uuid
+from datetime import datetime
+from typing import Annotated
 
-from db_connector.connection import MongoDBConnector
-from constants import Collection
-from utils.word_index.builder import sync_dictionary_flags
-from .dependencies import get_db, api_error
+from fastapi import APIRouter, Body, HTTPException, Path
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from db_connector.sqlite_connection import run_db
+from shared.storage_conventions import normalize_word, utc_now_iso
+
+from .dependencies import api_error
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+_DEFAULT_CATEGORIES = ["noun", "verb", "adjective", "adverb", "other"]
 
-# --- Helper Functions ---
 
-def _normalize_examples(examples_value) -> List[str]:
+# --- Shared writes (also used by mcp_server/tools/dictionary.py) ---
+
+
+def get_or_create_dictionary_id(conn: sqlite3.Connection, language_code: str, now: str) -> str:
     """
-    Normalize examples field to always return a list.
+    Return the id of ``language_code``'s dictionary, creating the row if absent.
 
-    Handles legacy data where examples might be stored as:
-    - string: "example1, example2" → ["example1, example2"]
-    - list: ["ex1", "ex2"] → ["ex1", "ex2"]
-    - None/missing → []
+    Must run inside a ``write=True`` ``run_db`` call. ``language_code`` must
+    already be lowercased: the column's UNIQUE compares bytes, so ``Tok_Pisin``
+    would create a second dictionary. The names are derived from the code
+    (``tok_pisin`` becomes ``Tok Pisin`` / ``Tok Pisin Dictionary``).
     """
-    if examples_value is None:
-        return []
-    if isinstance(examples_value, str):
-        # Legacy data: examples stored as string instead of list
-        return [examples_value] if examples_value else []
-    if isinstance(examples_value, list):
-        return examples_value
-    # Fallback for unexpected types
-    return []
+    language_name = language_code.replace("_", " ").title()
+    conn.execute(
+        "INSERT INTO dictionaries (id, language_code, dictionary_name, created_at, "
+        "language_name, categories, metadata) VALUES (?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(language_code) DO NOTHING",
+        (
+            str(uuid.uuid4()),
+            language_code,
+            f"{language_name} Dictionary",
+            now,
+            language_name,
+            json.dumps(_DEFAULT_CATEGORIES),
+            json.dumps(
+                {
+                    "description": f"Dictionary for {language_code}",
+                    "version": "1.0",
+                    "status": "active",
+                }
+            ),
+        ),
+    )
+    return conn.execute(
+        "SELECT id FROM dictionaries WHERE language_code = ?", (language_code,)
+    ).fetchone()[0]
+
+
+def upsert_entry(
+    conn: sqlite3.Connection,
+    dictionary_id: str,
+    word: str,
+    definition: str,
+    part_of_speech: str | None,
+    examples: list[str],
+    now: str,
+) -> None:
+    """
+    Insert or replace one entry, marking it human-verified.
+
+    ``word`` must already be in ``normalize_word`` form. Every value given
+    replaces the stored one; a caller that wants to keep stored values for
+    fields it was not given merges them in first. ``created_at`` is set only
+    when the row has none, so an update never moves it.
+    """
+    conn.execute(
+        "INSERT INTO entries (dictionary_id, word, definition, part_of_speech, examples, "
+        "human_verified, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?) "
+        "ON CONFLICT (dictionary_id, word) DO UPDATE SET "
+        "definition = excluded.definition, part_of_speech = excluded.part_of_speech, "
+        "examples = excluded.examples, human_verified = 1, updated_at = excluded.updated_at, "
+        "created_at = COALESCE(entries.created_at, excluded.created_at)",
+        (
+            dictionary_id,
+            word,
+            definition,
+            part_of_speech,
+            json.dumps(examples, ensure_ascii=False),
+            now,
+            now,
+        ),
+    )
 
 
 # --- Pydantic Models ---
 
+
 class DictionaryEntry(BaseModel):
     """Single dictionary entry."""
+
     word: str
     definition: str = ""
-    part_of_speech: Optional[str] = None
-    examples: List[str] = []
+    part_of_speech: str | None = None
+    examples: list[str] = []
     human_verified: bool = False
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
 
 
 class EntriesResponse(BaseModel):
     """Response containing dictionary entries."""
+
     language_code: str
-    entries: List[DictionaryEntry]
+    entries: list[DictionaryEntry]
     count: int
 
 
 class CreateEntryRequest(BaseModel):
     """Request to create or update a dictionary entry."""
+
     model_config = ConfigDict(extra="forbid")
 
     word: str = Field(..., min_length=1, max_length=200)
     definition: str = Field(..., min_length=1, max_length=5000)
-    part_of_speech: Optional[str] = None
-    examples: List[str] = []
+    part_of_speech: str | None = None
+    examples: list[str] = []
     # REST-only disambiguation signal: the word this form was opened with (or None if
     # opened blank). Lets the backend tell "renaming/creating" apart from "same-word edit"
     # without a separate immutable entry ID. Compared, never persisted (see mcp_server
     # exclusion below).
-    original_word: Optional[str] = None
+    original_word: str | None = None
+
+    @field_validator("word")
+    @classmethod
+    def _word_not_blank(cls, value: str) -> str:
+        # Rejects only; the value is not rewritten. Callers store
+        # normalize_word(value), which would turn a blank word into "".
+        if not value.strip():
+            raise ValueError("word must not be blank")
+        return value
 
 
 class CreateEntryResponse(BaseModel):
     """Response confirming entry creation/update."""
+
     success: bool
     word: str
     language_code: str
@@ -90,11 +167,13 @@ class CreateEntryResponse(BaseModel):
 
 class VerifyEntryRequest(BaseModel):
     """Request to update entry verification status."""
+
     human_verified: bool
 
 
 class VerifyEntryResponse(BaseModel):
     """Response confirming verification update."""
+
     success: bool
     word: str
     language_code: str
@@ -103,29 +182,33 @@ class VerifyEntryResponse(BaseModel):
 
 class DeleteEntriesRequest(BaseModel):
     """Request to delete one or more dictionary entries by word."""
+
     model_config = ConfigDict(extra="forbid")
 
-    words: List[Annotated[str, Field(max_length=200)]] = Field(..., min_length=1)
+    words: list[Annotated[str, Field(max_length=200)]] = Field(..., min_length=1)
 
 
 class DeleteEntriesResponse(BaseModel):
     """Response confirming the requested words are no longer in the dictionary."""
+
     success: bool
     language_code: str
-    absent: List[str]
+    absent: list[str]
 
 
 # --- Endpoints ---
 
+
 @router.get("/dictionary/{language}/entries", response_model=EntriesResponse)
 async def get_dictionary_entries(
     language: str = Path(..., description="Language code (e.g., 'kope', 'french')"),
-    db: MongoDBConnector = Depends(get_db)
 ) -> EntriesResponse:
     """
     Fetch all dictionary entries for a language.
 
-    Returns entries sorted alphabetically by word.
+    Returns entries sorted alphabetically by word. A language with no
+    dictionary returns an empty list (not 404), so the UI can offer to
+    create the first entry.
 
     Args:
         language: Target language code
@@ -137,61 +220,55 @@ async def get_dictionary_entries(
         HTTPException: 500 on database error
     """
     try:
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
-        database = db.get_database()
-        dictionaries = database[Collection.DICTIONARIES]
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
 
-        # Fetch the single dictionary document for this language
-        doc = await dictionaries.find_one({"language_code": language_code})
+        rows = await run_db(
+            lambda conn: conn.execute(
+                "SELECT e.word, e.definition, e.part_of_speech, e.examples, e.human_verified, "
+                "e.created_at, e.updated_at FROM entries e "
+                "JOIN dictionaries d ON d.id = e.dictionary_id "
+                "WHERE d.language_code = ? ORDER BY e.word",
+                (language_code,),
+            ).fetchall()
+        )
 
-        if not doc:
-            # Return empty response instead of 404 - allows UI to show "create first entry"
-            logger.info(f"No dictionary found for {language_code}, returning empty response")
-            return EntriesResponse(language_code=language_code, entries=[], count=0)
-
-        # Build flat entries list
-        entries = []
-        for entry in doc.get("entries", []):
-            word = entry.get("word", "").lower()
-            if word:
-                entries.append(DictionaryEntry(
-                    word=word,
-                    definition=entry.get("definition", ""),
-                    part_of_speech=entry.get("part_of_speech"),
-                    examples=_normalize_examples(entry.get("examples")),
-                    human_verified=entry.get("human_verified", False),
-                    created_at=entry.get("created_at"),
-                    updated_at=entry.get("updated_at")
-                ))
-
-        # Sort alphabetically
-        entries.sort(key=lambda e: e.word)
+        entries = [
+            DictionaryEntry(
+                word=word,
+                definition=definition,
+                part_of_speech=part_of_speech,
+                examples=json.loads(examples),
+                human_verified=bool(human_verified),
+                created_at=created_at,
+                updated_at=updated_at,
+            )
+            for word, definition, part_of_speech, examples, human_verified, created_at, updated_at in rows
+        ]
 
         logger.info(f"Retrieved {len(entries)} dictionary entries for {language_code}")
 
-        return EntriesResponse(
-            language_code=language_code,
-            entries=entries,
-            count=len(entries)
-        )
+        return EntriesResponse(language_code=language_code, entries=entries, count=len(entries))
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Fetch dictionary entries for {language}", e)
+        raise api_error(f"Fetch dictionary entries for {language}", e) from e
 
 
 @router.post("/dictionary/{language}/entries", response_model=CreateEntryResponse)
 async def create_or_update_entry(
     language: str = Path(..., description="Language code"),
     request: CreateEntryRequest = Body(...),
-    db: MongoDBConnector = Depends(get_db)
 ) -> CreateEntryResponse:
     """
     Create or update a dictionary entry.
 
-    If the word already exists, updates it. Otherwise, creates a new entry.
-    Auto-sets human_verified = true.
+    If the word already exists and ``original_word`` names the same word,
+    updates it. If the word exists and the form was opened on a different
+    word (or blank), returns 409 instead of overwriting it. Otherwise creates
+    the entry, and the dictionary itself if the language has none. Renaming
+    does not remove the entry under the old word. Auto-sets
+    human_verified = true.
 
     Args:
         language: Target language code
@@ -201,64 +278,50 @@ async def create_or_update_entry(
         CreateEntryResponse confirming creation/update
 
     Raises:
-        HTTPException: 500 on database error
+        HTTPException: 409 on a word conflict, 500 on database error
     """
     try:
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
-        word_normalized = request.word.strip().lower()
-
-        database = db.get_database()
-        dictionaries = database[Collection.DICTIONARIES]
-
-        # Get the dictionary document
-        doc = await dictionaries.find_one({"language_code": language_code})
-
-        if not doc:
-            # Create new dictionary document (upsert pattern)
-            logger.info(f"Creating new dictionary for {language_code}")
-            new_doc = {
-                "language_code": language_code,
-                "language_name": language_code.replace('_', ' ').title(),
-                "dictionary_name": f"{language_code.replace('_', ' ').title()} Dictionary",
-                "entries": [],
-                "entry_count": 0,
-                "created_at": datetime.now(timezone.utc),
-                "categories": ["noun", "verb", "adjective", "adverb", "other"],
-                "metadata": {
-                    "description": f"Dictionary for {language_code}",
-                    "version": "1.0",
-                    "status": "active",
-                }
-            }
-            await dictionaries.insert_one(new_doc)
-            doc = new_doc
-
-        # Check if word already exists
-        existing_entries = doc.get("entries", [])
-        existing_index = next(
-            (i for i, e in enumerate(existing_entries) if e.get("word", "").lower() == word_normalized),
-            None
-        )
-
-        # original_word disambiguates "changing which word this entry occupies"
-        # (create/rename) from "updating the same word" (ordinary edit). original_index
-        # is computed unconditionally — a real word can never equal None, so it naturally
-        # comes out None when original_word wasn't sent, with no separate branch needed.
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
+        word_normalized = normalize_word(request.word)
+        # A real word can never equal None, so an absent original_word always
+        # counts as "a different word" in the conflict check.
         original_normalized = (
-            request.original_word.strip().lower() if request.original_word is not None else None
+            normalize_word(request.original_word) if request.original_word is not None else None
         )
-        original_index = next(
-            (i for i, e in enumerate(existing_entries) if e.get("word", "").lower() == original_normalized),
-            None
-        )
+        now = utc_now_iso()
 
-        if existing_index is not None and existing_index != original_index:
-            # This save would make two distinct logical entries share a normalized word.
-            # Reject before any write; nothing in entries[]/entry_count changes.
-            conflicting_entry = existing_entries[existing_index]
-            existing_pos = conflicting_entry.get("part_of_speech") or None
-            existing_def = conflicting_entry.get("definition", "") or ""
-            existing_def_preview = existing_def[:200] + "…" if len(existing_def) > 200 else existing_def
+        def save(conn: sqlite3.Connection) -> tuple[str, tuple | None]:
+            # The existence check and the write share one write transaction, so
+            # two concurrent creates of one word give one success and one 409.
+            dictionary_id = get_or_create_dictionary_id(conn, language_code, now)
+            existing = conn.execute(
+                "SELECT definition, part_of_speech, created_at FROM entries "
+                "WHERE dictionary_id = ? AND word = ?",
+                (dictionary_id, word_normalized),
+            ).fetchone()
+            if existing is not None and original_normalized != word_normalized:
+                return "conflict", existing
+            upsert_entry(
+                conn,
+                dictionary_id,
+                word_normalized,
+                request.definition,
+                request.part_of_speech,
+                request.examples,
+                now,
+            )
+            return ("updated" if existing is not None else "created"), None
+
+        action, conflicting = await run_db(save, write=True)
+
+        if action == "conflict":
+            # This save would make two distinct logical entries share a normalized
+            # word. Nothing was written.
+            existing_def, existing_pos, _ = conflicting
+            existing_def = existing_def or ""
+            existing_def_preview = (
+                existing_def[:200] + "…" if len(existing_def) > 200 else existing_def
+            )
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -266,67 +329,24 @@ async def create_or_update_entry(
                     "word": word_normalized,
                     "message": f"An entry for '{word_normalized}' already exists.",
                     "existing_preview": {
-                        "part_of_speech": existing_pos,
+                        "part_of_speech": existing_pos or None,
                         "definition": existing_def_preview,
                     },
                 },
             )
 
-        now = datetime.now(timezone.utc)
-        new_entry = {
-            "word": word_normalized,
-            "definition": request.definition,
-            "part_of_speech": request.part_of_speech,
-            "examples": request.examples,
-            "human_verified": True,  # Auto-verified on human save
-            "updated_at": now
-        }
-
-        if existing_index is not None:
-            # Update existing entry
-            new_entry["created_at"] = existing_entries[existing_index].get("created_at", now)
-            result = await dictionaries.update_one(
-                {"language_code": language_code},
-                {"$set": {f"entries.{existing_index}": new_entry}}
-            )
-            action = "updated"
-        else:
-            # Create new entry
-            new_entry["created_at"] = now
-            result = await dictionaries.update_one(
-                {"language_code": language_code},
-                {
-                    "$push": {"entries": new_entry},
-                    "$inc": {"entry_count": 1}
-                }
-            )
-            action = "created"
-
-        if result.modified_count == 0:
-            raise HTTPException(
-                status_code=500,
-                detail=f"Failed to {action} entry"
-            )
-
-        logger.info(f"{action.capitalize()} dictionary entry '{word_normalized}' for {language_code}")
-
-        # Update in_dictionary flags in word index (targeted, not full rebuild)
-        try:
-            await sync_dictionary_flags(db, language_code, words=[word_normalized])
-        except Exception as e:
-            logger.warning(f"Word index dictionary sync failed (non-fatal): {e}")
+        logger.info(
+            f"{action.capitalize()} dictionary entry '{word_normalized}' for {language_code}"
+        )
 
         return CreateEntryResponse(
-            success=True,
-            word=word_normalized,
-            language_code=language_code,
-            action=action
+            success=True, word=word_normalized, language_code=language_code, action=action
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Create/update dictionary entry for {language}", e)
+        raise api_error(f"Create/update dictionary entry for {language}", e) from e
 
 
 @router.patch("/dictionary/{language}/entries/{word}/verify", response_model=VerifyEntryResponse)
@@ -334,10 +354,12 @@ async def verify_dictionary_entry(
     language: str = Path(..., description="Language code"),
     word: str = Path(..., description="Word to verify"),
     request: VerifyEntryRequest = Body(...),
-    db: MongoDBConnector = Depends(get_db)
 ) -> VerifyEntryResponse:
     """
     Update human_verified status for a dictionary entry.
+
+    The path word is matched in ``normalize_word`` form, so a differently
+    cased or padded word finds the entry.
 
     Args:
         language: Target language code
@@ -348,53 +370,33 @@ async def verify_dictionary_entry(
         VerifyEntryResponse confirming the update
 
     Raises:
-        HTTPException: 404 if entry not found, 500 on database error
+        HTTPException: 404 if the dictionary or entry is not found, 500 on database error
     """
     try:
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
-        word_normalized = word.strip().lower()
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
+        word_normalized = normalize_word(word)
+        now = utc_now_iso()
 
-        database = db.get_database()
-        dictionaries = database[Collection.DICTIONARIES]
-
-        # Get the dictionary document
-        doc = await dictionaries.find_one({"language_code": language_code})
-
-        if not doc:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Dictionary not found for {language}"
+        def set_verified(conn: sqlite3.Connection) -> str:
+            cursor = conn.execute(
+                "UPDATE entries SET human_verified = ?, updated_at = ? "
+                "WHERE dictionary_id = (SELECT id FROM dictionaries WHERE language_code = ?) "
+                "AND word = ?",
+                (int(request.human_verified), now, language_code, word_normalized),
             )
+            if cursor.rowcount:
+                return "updated"
+            has_dictionary = conn.execute(
+                "SELECT 1 FROM dictionaries WHERE language_code = ?", (language_code,)
+            ).fetchone()
+            return "no_entry" if has_dictionary else "no_dictionary"
 
-        # Find entry index
-        entries = doc.get("entries", [])
-        entry_index = next(
-            (i for i, e in enumerate(entries) if e.get("word", "").lower() == word_normalized),
-            None
-        )
+        outcome = await run_db(set_verified, write=True)
 
-        if entry_index is None:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Entry '{word}' not found in dictionary"
-            )
-
-        # Update verification status
-        result = await dictionaries.update_one(
-            {"language_code": language_code},
-            {
-                "$set": {
-                    f"entries.{entry_index}.human_verified": request.human_verified,
-                    f"entries.{entry_index}.updated_at": datetime.now(timezone.utc)
-                }
-            }
-        )
-
-        if result.modified_count == 0:
-            raise HTTPException(
-                status_code=500,
-                detail="Failed to update verification status"
-            )
+        if outcome == "no_dictionary":
+            raise HTTPException(status_code=404, detail=f"Dictionary not found for {language}")
+        if outcome == "no_entry":
+            raise HTTPException(status_code=404, detail=f"Entry '{word}' not found in dictionary")
 
         logger.info(
             f"Updated verification for '{word_normalized}' in "
@@ -405,101 +407,60 @@ async def verify_dictionary_entry(
             success=True,
             word=word_normalized,
             language_code=language_code,
-            human_verified=request.human_verified
+            human_verified=request.human_verified,
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Verify dictionary entry {word} for {language}", e)
+        raise api_error(f"Verify dictionary entry {word} for {language}", e) from e
 
 
 @router.post("/dictionary/{language}/entries/delete", response_model=DeleteEntriesResponse)
 async def delete_dictionary_entries(
     language: str = Path(..., description="Language code"),
     request: DeleteEntriesRequest = Body(...),
-    db: MongoDBConnector = Depends(get_db)
 ) -> DeleteEntriesResponse:
     """
     Delete one or more dictionary entries by word (hard delete, no undo).
 
-    Words are normalized (.strip().lower()) before matching. Matching is
-    case-insensitive against the stored word regardless of how it was stored.
-    A requested word not currently in the dictionary is treated the same as
-    one just removed: both come back in `absent`, no error either way.
+    Requested words go through ``normalize_word`` before matching, the form
+    every stored word is in, so a differently cased or padded request word
+    deletes the entry. A requested word not currently in the dictionary is
+    treated the same as one just removed: both come back in `absent`, no
+    error either way.
     """
     try:
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
-        database = db.get_database()
-        dictionaries = database[Collection.DICTIONARIES]
+        language_code = language.lower().replace(" ", "_").replace("-", "_")
+        normalized_requested = sorted({normalize_word(w) for w in request.words})
 
-        doc = await dictionaries.find_one({"language_code": language_code})
-        if not doc:
+        def delete(conn: sqlite3.Connection) -> int | None:
+            row = conn.execute(
+                "SELECT id FROM dictionaries WHERE language_code = ?", (language_code,)
+            ).fetchone()
+            if row is None:
+                return None
+            # The words are bound as one JSON array: the request has no maximum
+            # length, and one placeholder per word would exceed SQLite's limit
+            # on bound variables (32,766).
+            cursor = conn.execute(
+                "DELETE FROM entries WHERE dictionary_id = ? "
+                "AND word IN (SELECT value FROM json_each(?))",
+                (row[0], json.dumps(normalized_requested, ensure_ascii=False)),
+            )
+            return cursor.rowcount
+
+        deleted_count = await run_db(delete, write=True)
+        if deleted_count is None:
             raise HTTPException(status_code=404, detail=f"Dictionary not found for {language}")
 
-        existing_entries = doc.get("entries", [])
-        existing_words = {
-            e["word"].strip().lower()
-            for e in existing_entries
-            if isinstance(e.get("word"), str) and e["word"].strip()
-        }
-        normalized_requested = sorted({w.strip().lower() for w in request.words})
-
-        deleted = [w for w in normalized_requested if w in existing_words]
-
-        if deleted:
-            await dictionaries.update_one(
-                {"language_code": language_code},
-                [
-                    {
-                        "$set": {
-                            "entries": {
-                                "$filter": {
-                                    "input": "$entries",
-                                    "cond": {
-                                        "$not": [
-                                            {
-                                                "$in": [
-                                                    {
-                                                        "$toLower": {
-                                                            "$trim": {
-                                                                "input": {
-                                                                    "$cond": [
-                                                                        {"$eq": [{"$type": "$$this.word"}, "string"]},
-                                                                        "$$this.word",
-                                                                        ""
-                                                                    ]
-                                                                }
-                                                            }
-                                                        }
-                                                    },
-                                                    deleted
-                                                ]
-                                            }
-                                        ]
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    {"$set": {"entry_count": {"$size": "$entries"}}}
-                ]
-            )
-
-            try:
-                await sync_dictionary_flags(db, language_code, words=deleted)
-            except Exception as e:
-                logger.warning(f"Word index dictionary sync failed (non-fatal): {e}")
-
-        logger.info(f"Deleted {len(deleted)} dictionary entries for {language_code}: {deleted}")
+        logger.info(f"Deleted {deleted_count} dictionary entries for {language_code}")
 
         return DeleteEntriesResponse(
-            success=True,
-            language_code=language_code,
-            absent=normalized_requested
+            success=True, language_code=language_code, absent=normalized_requested
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Delete dictionary entries for {language}", e)
+        raise api_error(f"Delete dictionary entries for {language}", e) from e

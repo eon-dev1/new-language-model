@@ -5,7 +5,7 @@ import logging
 import re
 from contextvars import ContextVar
 
-request_id_var: ContextVar[str] = ContextVar('request_id', default='--------')
+request_id_var: ContextVar[str] = ContextVar("request_id", default="--------")
 
 # Strips URI userinfo (`//user:pw@`) so a leaked connection string doesn't
 # carry its credentials into a log line. A bare password with no `//...@`
@@ -36,7 +36,7 @@ def install_logging() -> None:
 
     root_logger = logging.getLogger()
     request_id_filter = RequestIdFilter()
-    formatter = _RedactingFormatter('%(levelname)s:%(name)s:[%(request_id)s] %(message)s')
+    formatter = _RedactingFormatter("%(levelname)s:%(name)s:[%(request_id)s] %(message)s")
     for handler in root_logger.handlers:
         handler.addFilter(request_id_filter)
         handler.setFormatter(formatter)

@@ -6,8 +6,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { filterVerses, filterBooks, filterSubcategories, filterCategoryByContent } from '../../src/components/searchFilters';
-import type { VerseData, BibleBookInfo, SubcategoryData, MergedGrammarCategory } from '../../src/renderer/api';
+import { filterVerses, filterBooks, filterSubcategories, filterCategoryByContent, setExampleVerified } from '../../src/components/searchFilters';
+import type { VerseData, BibleBookInfo, SubcategoryData, MergedGrammarCategory, ExampleItem } from '../../src/renderer/api';
 
 // --- Test 1: Verse filter handles null translated_text without throwing ---
 
@@ -151,5 +151,47 @@ describe('filterCategoryByContent', () => {
     const result = filterCategoryByContent(allCategories, 'svo');
     expect(result).toHaveLength(1);
     expect(result[0].name).toBe('syntax');
+  });
+});
+
+// --- setExampleVerified: a verified plain-string example must show as verified at once ---
+
+describe('setExampleVerified', () => {
+  const rich = { source_text: 'a b', english: 'x', analysis: 'y', human_verified: false };
+
+  it('replaces a plain string with the rich shape the backend stores', () => {
+    const result = setExampleVerified(['plain example'], 0, true);
+    expect(result).toEqual([
+      { source_text: 'plain example', english: '', analysis: '', human_verified: true },
+    ]);
+  });
+
+  it('flags a rich item and keeps its other fields', () => {
+    const result = setExampleVerified([rich], 0, true);
+    expect(result).toEqual([{ ...rich, human_verified: true }]);
+  });
+
+  it('can clear the flag again', () => {
+    const result = setExampleVerified([{ ...rich, human_verified: true }], 0, false);
+    expect((result[0] as { human_verified: boolean }).human_verified).toBe(false);
+  });
+
+  it('keeps a legacy bughotu field', () => {
+    const legacy = { bughotu: 'old text', english: 'x', analysis: 'y' };
+    const result = setExampleVerified([legacy], 0, true);
+    expect(result).toEqual([{ ...legacy, human_verified: true }]);
+  });
+
+  it('leaves other indices untouched', () => {
+    const items: ExampleItem[] = ['first', rich, 'third'];
+    const result = setExampleVerified(items, 1, true);
+    expect(result[0]).toBe('first');
+    expect(result[2]).toBe('third');
+    expect(result[1]).toEqual({ ...rich, human_verified: true });
+  });
+
+  it('changes nothing for an out-of-range index', () => {
+    const items: ExampleItem[] = ['only', rich];
+    expect(setExampleVerified(items, 5, true)).toEqual(items);
   });
 });

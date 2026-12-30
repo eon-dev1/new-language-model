@@ -1,7 +1,7 @@
 """
 Context assembly for chat endpoint.
 
-Given the user's current app view, fetches relevant data from MongoDB
+Given the user's current app view, reads the relevant data from SQLite
 and constructs a context block describing what the user is looking at.
 
 This module has NO knowledge of system prompts or LLM instructions.
@@ -9,8 +9,11 @@ It only assembles data. The chat endpoint combines this with the
 system prompt from shared/system_prompt.py.
 """
 
+import json
 import logging
-from typing import Any
+import sqlite3
+
+from db_connector.sqlite_connection import run_db
 
 logger = logging.getLogger(__name__)
 
@@ -19,17 +22,15 @@ MAX_CONTEXT_CHARS = 100_000
 
 
 async def assemble_context(
-    db,
     language_code: str | None = None,
     book_code: str | None = None,
     chapter: int | None = None,
     view: str | None = None,
 ) -> str:
     """
-    Build a data context block from MongoDB based on the user's current view.
+    Build a data context block from SQLite based on the user's current view.
 
     Args:
-        db: MongoDBConnector instance
         language_code: Current language (if any)
         book_code: Current book (if in bible_reader)
         chapter: Current chapter (if in bible_reader)
@@ -43,22 +44,22 @@ async def assemble_context(
 
     parts = []
 
-    lang_meta = await _get_language_metadata(db, language_code)
+    lang_meta = await _get_language_metadata(language_code)
     if lang_meta:
         parts.append(lang_meta)
 
     if view == "bible_reader" and book_code and chapter:
-        bible_ctx = await _get_bible_context(db, language_code, book_code, chapter)
+        bible_ctx = await _get_bible_context(language_code, book_code, chapter)
         if bible_ctx:
             parts.append(bible_ctx)
 
     elif view == "dictionary":
-        dict_ctx = await _get_dictionary_context(db, language_code)
+        dict_ctx = await _get_dictionary_context(language_code)
         if dict_ctx:
             parts.append(dict_ctx)
 
     elif view == "grammar":
-        grammar_ctx = await _get_grammar_context(db, language_code)
+        grammar_ctx = await _get_grammar_context(language_code)
         if grammar_ctx:
             parts.append(grammar_ctx)
 
@@ -72,14 +73,19 @@ async def assemble_context(
     return result
 
 
-async def _get_language_metadata(db, language_code: str) -> str | None:
+async def _get_language_metadata(language_code: str) -> str | None:
     try:
-        coll = db.get_collection("languages")
-        doc = await coll.find_one(
-            {"language_code": language_code.lower()}
-        )
-        if not doc:
+
+        def read(conn: sqlite3.Connection) -> str | None:
+            row = conn.execute(
+                "SELECT data FROM languages WHERE language_code = ?", (language_code.lower(),)
+            ).fetchone()
+            return None if row is None else row[0]
+
+        data = await run_db(read)
+        if data is None:
             return None
+        doc = json.loads(data)
 
         name = doc.get("language_name", language_code)
         status = doc.get("status", "unknown")
@@ -103,40 +109,43 @@ async def _get_language_metadata(db, language_code: str) -> str | None:
         return None
 
 
-async def _get_bible_context(
-    db, language_code: str, book_code: str, chapter: int
-) -> str | None:
+async def _get_bible_context(language_code: str, book_code: str, chapter: int) -> str | None:
     try:
-        coll = db.get_collection("bible_texts")
+        target_code = language_code.lower()
 
-        english_cursor = coll.find({
-            "language_code": "english",
-            "book_code": book_code,
-            "chapter": chapter,
-        }).sort("verse", 1)
-        english_verses = await english_cursor.to_list(length=200)
+        def read(conn: sqlite3.Connection) -> tuple[list[tuple], list[tuple]]:
+            english_verses = conn.execute(
+                "SELECT verse, english_text FROM bible_texts "
+                "WHERE language_code = 'english' AND book_code = ? AND chapter = ? "
+                "ORDER BY verse",
+                (book_code, chapter),
+            ).fetchall()
+            target_verses = conn.execute(
+                "SELECT verse, english_text, translated_text FROM bible_texts "
+                "WHERE language_code = ? AND book_code = ? AND chapter = ? "
+                "ORDER BY verse",
+                (target_code, book_code, chapter),
+            ).fetchall()
+            return english_verses, target_verses
 
-        target_cursor = coll.find({
-            "language_code": language_code.lower(),
-            "book_code": book_code,
-            "chapter": chapter,
-        }).sort("verse", 1)
-        target_verses = await target_cursor.to_list(length=200)
+        english_verses, target_verses = await run_db(read)
 
         if not english_verses and not target_verses:
             return None
 
-        target_map = {v["verse"]: v for v in target_verses}
+        # English rows keep their text in english_text; every other language keeps its
+        # own text in translated_text (the same rule the bible tools apply).
+        target_map = {
+            verse: (english_text if target_code == "english" else translated_text) or ""
+            for verse, english_text, translated_text in target_verses
+        }
 
         lines = [f"## Current View: {book_code.replace('_', ' ').title()} Chapter {chapter}"]
 
-        for ev in english_verses:
-            verse_num = ev["verse"]
-            eng_text = ev.get("text", "")
-            tv = target_map.get(verse_num)
-            target_text = tv.get("text", "") if tv else "[not yet translated]"
+        for verse_num, english_text in english_verses:
+            target_text = target_map.get(verse_num) or "[not yet translated]"
 
-            lines.append(f"v{verse_num} EN: {eng_text}")
+            lines.append(f"v{verse_num} EN: {english_text or ''}")
             lines.append(f"v{verse_num} {language_code.upper()}: {target_text}")
 
         return "\n".join(lines)
@@ -145,28 +154,31 @@ async def _get_bible_context(
         return None
 
 
-async def _get_dictionary_context(db, language_code: str) -> str | None:
+async def _get_dictionary_context(language_code: str) -> str | None:
     try:
-        coll = db.get_collection("dictionaries")
-        doc = await coll.find_one(
-            {"language_code": language_code.lower()}
-        )
-        if not doc:
+        target_code = language_code.lower()
+
+        def read(conn: sqlite3.Connection) -> tuple[list[tuple], int]:
+            sample = conn.execute(
+                "SELECT e.word, e.definition, e.part_of_speech FROM entries e "
+                "JOIN dictionaries d ON d.id = e.dictionary_id "
+                "WHERE d.language_code = ? ORDER BY e.word LIMIT 50",
+                (target_code,),
+            ).fetchall()
+            total = conn.execute(
+                "SELECT COUNT(*) FROM entries e "
+                "JOIN dictionaries d ON d.id = e.dictionary_id WHERE d.language_code = ?",
+                (target_code,),
+            ).fetchone()[0]
+            return sample, total
+
+        sample, total = await run_db(read)
+        if not sample:
             return None
 
-        entries = doc.get("entries", [])
-
-        if not entries:
-            return None
-
-        sample = entries[:50]
-
-        lines = [f"## Dictionary Sample ({len(sample)} of {len(entries)} entries)"]
-        for entry in sample:
-            word = entry.get("word", "?")
-            defn = entry.get("definition", "")
-            pos = entry.get("part_of_speech", "")
-            lines.append(f"- {word} ({pos}): {defn}")
+        lines = [f"## Dictionary Sample ({len(sample)} of {total} entries)"]
+        for word, definition, part_of_speech in sample:
+            lines.append(f"- {word} ({part_of_speech or ''}): {definition or ''}")
 
         return "\n".join(lines)
     except Exception as e:
@@ -174,14 +186,20 @@ async def _get_dictionary_context(db, language_code: str) -> str | None:
         return None
 
 
-async def _get_grammar_context(db, language_code: str) -> str | None:
+async def _get_grammar_context(language_code: str) -> str | None:
     try:
-        coll = db.get_collection("grammar_systems")
-        doc = await coll.find_one(
-            {"language_code": language_code.lower()}
-        )
-        if not doc:
+
+        def read(conn: sqlite3.Connection) -> str | None:
+            row = conn.execute(
+                "SELECT data FROM grammar_systems WHERE language_code = ?",
+                (language_code.lower(),),
+            ).fetchone()
+            return None if row is None else row[0]
+
+        data = await run_db(read)
+        if data is None:
             return None
+        doc = json.loads(data)
 
         categories = doc.get("categories", {})
         if not categories:

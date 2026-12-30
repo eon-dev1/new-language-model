@@ -9,6 +9,7 @@ bible_books.py. No DB connection required.
 
 def test_bible_chapter_verses_has_correct_counts():
     from utils.bible_generator.chapter_verse_numbers import BIBLE_CHAPTER_VERSES
+
     assert len(BIBLE_CHAPTER_VERSES["Genesis"]) == 50
     assert len(BIBLE_CHAPTER_VERSES["Revelation"]) == 22
     assert len(BIBLE_CHAPTER_VERSES["Psalms"]) == 150

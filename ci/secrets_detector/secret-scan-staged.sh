@@ -11,7 +11,7 @@ command -v trufflehog >/dev/null 2>&1 || {
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/../.."
 
-# The credential file setup_auth.py writes, by name. *.env is gitignored, but
+# The MongoDB credential file that older installs still have. *.env is gitignored, but
 # `git add -f` (or a rename) could still stage it — this catches that.
 # NOTE: no `grep -q`. Under `set -o pipefail`, grep -q exits on first match,
 # git gets SIGPIPE (141), and pipefail would report that as "no match" — the

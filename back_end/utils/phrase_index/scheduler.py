@@ -16,7 +16,6 @@ Discipline:
 import asyncio
 import logging
 
-from db_connector.connection import get_mongodb_connector
 from routes.load_base_language import ENGLISH_LANGUAGE_CODE
 from utils.phrase_index.builder import build_phrase_index
 
@@ -29,9 +28,11 @@ DEBOUNCE_SECONDS = 60
 _pending: dict[str, asyncio.Task] = {}
 
 # Single global lock — mirrors bible_reader.py's _rebuild_lock for word_index.
-# Serializes an in-app debounced rebuild against a concurrent CLI or against
-# another language's rebuild. Two consecutive rebuilds in the worst case
-# (verify burst during in-flight build) is acceptable.
+# Serializes in-process phrase rebuilds (one language's against another's). An
+# asyncio.Lock cannot see the CLI, which runs in another process; an
+# overlapping CLI rebuild may leave the older result until the next rebuild.
+# Two consecutive rebuilds in the worst case (verify burst during in-flight
+# build) is acceptable.
 _rebuild_lock = asyncio.Lock()
 
 
@@ -90,17 +91,12 @@ async def _debounced_rebuild(language_code: str) -> None:
     """
     try:
         await asyncio.sleep(DEBOUNCE_SECONDS)
-        # Global connector: the request-scoped db from FastAPI's Depends is
-        # closed when the request ends, so we must not capture it for a task
-        # that runs DEBOUNCE_SECONDS later.
-        db = await get_mongodb_connector()
         async with _rebuild_lock:
-            await build_phrase_index(db, language_code)
+            await build_phrase_index(language_code)
     except asyncio.CancelledError:
         # Debounce reset — a newer schedule() cancelled us. Not an error.
         raise
     except Exception as e:
         logger.warning(
-            f"phrase_index debounced rebuild failed for '{language_code}' "
-            f"(non-fatal): {e}"
+            f"phrase_index debounced rebuild failed for '{language_code}' (non-fatal): {e}"
         )

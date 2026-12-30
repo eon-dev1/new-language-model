@@ -9,15 +9,15 @@ This system is in early development and will have breaking changes. It's advised
 
 ## Prerequisites
 
-- **Node.js** 18+ and npm 9+
-- **Python** 3.10+ — on Windows, check "Add python.exe to PATH" during install, or `winget install Python.Python.3.12`
+- **Node.js** 22.12 or later and npm 9+
+- **[uv](https://docs.astral.sh/uv/)** (pinned to `0.13.6` by `required-version` in `pyproject.toml`; install that version, e.g. `uv self update 0.13.6`). uv downloads Python 3.14.10 itself, so no system Python is needed. uv is required for setup and for the MCP server; the Electron app only needs the `.venv` that setup creates, not uv on `PATH`.
 
-**Platform support:** Tested on Ubuntu, Windows and Mac ARM. MacOS Builds are unsigned — if Gatekeeper blocks the bundled mongod on a Mac (rare; binaries from `fastdl.mongodb.org` are not quarantined when downloaded by Node), run `xattr -dr com.apple.quarantine ~/.nlm/bin/`. Intel Macs have not been tested. 
+**Platform support:** Tested on Ubuntu, Windows and Mac ARM. MacOS Builds are unsigned. Intel Macs have not been tested. 
 
 ## Quick Start (Linux)
 
 ```bash
-git https://github.com/eon-dev1/new-language-model.git && cd <repo>
+git clone https://github.com/eon-dev1/new-language-model.git && cd new-language-model
 cd front_end
 npm run setup
 npm run dev
@@ -26,26 +26,22 @@ npm run dev
 `npm run setup` bootstraps a fresh machine with these steps:
 
 1. `npm install` (frontend dependencies)
-2. Python virtual environment at `back_end/nlm_backend_venv/`
-3. `pip install -r requirements.txt`
-4. MongoDB binaries (`mongod` + `mongodump`, ~150 MB) into `~/.nlm/bin/`
-5. The MongoDB credential — spawns `mongod`, creates the `nlm_app` database user, and writes `~/.nlm/mongodb_credentials.env` with a generated password
+2. `uv sync` at the repo root — creates `.venv/` on Python 3.14.10 and installs the locked dependencies (`uv.lock`)
+3. The git pre-commit hook (see [Secret scanning](#secret-scanning))
 
-It is safe to re-run: each stage is idempotent. If the credential already exists and works, setup reports "Already configured" and changes nothing.
+It is safe to re-run: each stage is idempotent, and `uv sync` re-runs every time so the environment follows `uv.lock`.
 
 Then add your Bible source data (see below) and launch with `npm run dev` or `npm start`.
 
 ### Add Bible source data
 
-The `data/` directory is gitignored. Bible import will not work until USFM source directories are present:
+The English World English Bible ships in `data/bibles/eng-web_usfm/`. For any other language, add its USFM directory under `data/bibles/` before importing it. Git ignores everything else in `data/`.
 
 ```
 data/bibles/
 ├── eng-web_usfm/     # English World English Bible (base language)
 └── languagecode_usfm/  # (or other target language USFM directories) see https://ebible.org/find.php
 ```
-
-Populate these manually before importing via the app.
 
 ### Launch
 
@@ -54,21 +50,22 @@ cd front_end
 npm run dev
 ```
 
-This starts webpack, Vite, and Electron concurrently. The `predev` hook re-checks the MongoDB binaries (a no-op after setup). Electron then automatically starts:
-
-1. **MongoDB** (`~/.nlm/bin/mongod` on port 27019, with authentication enforced)
-2. **FastAPI backend** (`python main.py` on port 8221)
-
-All persistent data — the MongoDB database with your imported Bibles, dictionaries, and translation work — lives in `~/.nlm/db/`, outside the repo. Back this directory up to preserve your work across machines or OS reinstalls.
+This starts webpack, Vite, and Electron concurrently. Electron then automatically starts the FastAPI backend (`python main.py` on port 8221).
 
 ### Configure AI chat
 
-On first launch, open **Settings > Chat Config** to set your LLM provider:
+On first launch, open **Chat Settings** (the gear icon in the chat drawer) to set your LLM provider:
 
 - **OpenRouter**: your OpenRouter API key and model identifier - Recommended to enforce Zero Data Retention only providers/models in your OpenRouter settings. 
 - **Local LLM**: the base URL (default: `http://127.0.0.1:8080`) — requires a local server implementing the Anthropic Messages API - tested with llama.cpp 
 
 Config is stored at `~/.nlm/chat_config.json` (auto-created with defaults on first use).
+
+## Your data
+
+Your Bibles, dictionaries and translation work are in `~/.nlm/data/nlm.sqlite3` (`%USERPROFILE%\.nlm\data\` on Windows), outside the repo. There is no database server and no database password. Keep `~/.nlm` on a local disk: the database uses SQLite's WAL mode, which network shares do not reliably support.
+
+Back up with **Settings** (top bar) > **Backup Database**. Do not copy the database file instead, because recent changes can still be in the `-wal` file beside it. To restore, follow the instructions at the top of [`db_backup.py`](back_end/routes/db_backup.py).
 
 ## Manual setup (macOS, or Windows fallback)
 
@@ -78,83 +75,42 @@ Use this when the automated `npm run setup` is unavailable or fails partway. Eac
 # 1. Frontend dependencies
 cd front_end && npm install
 
-# 2. Python virtual environment
-cd ../back_end
-python3 -m venv nlm_backend_venv
+# 2. Python environment and backend dependencies (creates <repo>/.venv)
+cd .. && uv sync
 
-#    Activate it:
-source nlm_backend_venv/bin/activate      # Linux / macOS
-#    nlm_backend_venv\Scripts\activate    # Windows (PowerShell)
+#    Activate it (optional; `uv run` works without activating):
+source .venv/bin/activate      # Linux / macOS
+#    .venv\Scripts\activate    # Windows (PowerShell)
 
-# 3. Backend dependencies
-pip install -r requirements.txt
+#    If back_end/nlm_backend_venv/ still exists from an earlier version, delete it.
 
-# 4. MongoDB binaries
-cd ../front_end && npm run prepare:mongo
+# 3. Wire the pre-commit secret-scan hook
+git config core.hooksPath .githooks
 
-# 5. Create the MongoDB credential
-cd ../back_end && python -m db_connector.setup_auth
-
-# 6. Wire the pre-commit secret-scan hook
-cd .. && git config core.hooksPath .githooks
-
-# 7. Launch
+# 4. Launch
 cd front_end && npm run dev
 ```
 
-Step 5 spawns `mongod`, creates the `nlm_app` user, and writes `~/.nlm/mongodb_credentials.env`. Do not launch the app while it runs — it prints a warning to that effect and stops the temporary `mongod` when it finishes.
+## Upgrading from a MongoDB version
 
-## Upgrading an existing install
+**Your MongoDB data is not migrated.** The app starts empty, and the old data stays on disk untouched.
 
-Earlier versions ran MongoDB **without authentication**. This version enforces it. After `git pull`:
+After pulling, run both installs. `npm run setup` is not enough, because it skips `npm install` when `node_modules/` exists.
 
-- Your **data is intact** — enabling authentication changes *access*, not the stored data.
-- The old passwordless `~/.nlm/mongodb_credentials.env` no longer works, so the backend refuses to start until a credential exists, printing:
+```bash
+cd front_end && npm install
+cd .. && uv sync
+```
 
-  ```
-  MongoDB now requires authentication, but ~/.nlm/mongodb_credentials.env has no
-  password. Your data is intact — this only affects access. To create a credential:
-
-    cd back_end && source nlm_backend_venv/bin/activate
-    python -m db_connector.setup_auth
-  ```
-
-  (Windows: `nlm_backend_venv\Scripts\activate`.)
-
-Running that one command creates the user against your existing database and writes a working credential. **Back up first**.
-
-## The credentials file
-
-`~/.nlm/mongodb_credentials.env` is generated by `setup_auth`.
-
-| Variable | Description |
-|----------|-------------|
-| `MONGODB_CONNECTION_STRING` | Full connection URI, including the generated password |
-| `DATABASE_NAME` | Target database (default `nlm_translator`) |
-
-It holds a **live password** — do not commit or share it. It is stored at mode `0600` outside the repository. The backend, the test suite, and the MCP server all read it; there is no other credential channel.
-
-## Recovering a lost credential
-
-If the file is lost or the database and file disagree, recovery is **manual by design** (an automated self-heal would let anyone delete the file to force the database back into no-auth mode):
-
-1. Stop the app. Start `mongod` **without** `--auth` on the same dbpath:
-   `~/.nlm/bin/mongod --port 27019 --dbpath ~/.nlm/db`
-2. Drop the existing users from the `admin` database.
-3. Stop `mongod`, then re-run `python -m db_connector.setup_auth`.
+The old version leaves `~/.nlm/db/`, `~/.nlm/bin/` and `~/.nlm/mongodb_credentials.env` behind. Keep all three until you no longer need the old data, since `~/.nlm/bin/` holds the `mongod` that reads it. Then delete them by hand; the credentials file holds a password.
 
 ## Running Without Electron (Standalone Backend)
 
-A credential must already exist (run `npm run setup` or `python -m db_connector.setup_auth` once). Then start MongoDB with authentication, and the backend:
-
 ```bash
-~/.nlm/bin/mongod --port 27019 --dbpath ~/.nlm/db --auth
-
-cd back_end && source nlm_backend_venv/bin/activate
-python main.py
+cd back_end && uv run python main.py
 ```
 
-The API is available at `http://localhost:8221/api`. Interactive docs at `http://localhost:8221/docs`.
+The API is available at `http://localhost:8221/api`.
 
 ## Secret scanning
 
@@ -170,11 +126,15 @@ git config core.hooksPath .githooks
 TruffleHog must be installed — commits are blocked until it is. Deliberate bypass:
 `git commit --no-verify`. This is local only; there is no CI gate yet.
 
+The same hook also blocks machine-specific absolute paths (a home directory or user profile
+folder, such as one under `/home/` or `C:\Users\`) in files that get published, via
+`ci/machine_path_check.sh`. It scans the whole publishable tree, not just the staged diff.
+
 A full-history audit (manual, not run automatically) is available at
 `ci/secrets_detector/secret-scan-full.sh`.
 
 This is a heuristic offline backstop, not a guarantee: it can miss some credential shapes
-(including, occasionally, a MongoDB URI, and almost always a bare password with no URI
+(including, occasionally, a connection URI, and almost always a bare password with no URI
 context). The real safeguard is that live credentials live in `~/.nlm/`, outside the repo.
 
 ## Running Tests
@@ -182,13 +142,11 @@ context). The real safeguard is that live credentials live in `~/.nlm/`, outside
 ### Backend
 
 ```bash
-cd back_end
-source nlm_backend_venv/bin/activate
-pytest          # All tests
-pytest -v       # Verbose
+uv run pytest          # All tests (run from the repo root)
+uv run pytest -v       # Verbose
 ```
 
-The suite auto-starts `mongod --auth` from `~/.nlm/bin/mongod` if it isn't already running, and verifies authentication is enforced before running. **It requires `setup_auth` to have run** — on a fresh clone with no credential, tests that touch the database surface the same migration guidance shown above.
+No database setup is needed; tests use temporary files.
 
 ### Frontend
 
@@ -202,11 +160,7 @@ npm run test:coverage # With coverage report
 
 ## Troubleshooting
 
-### `python -m venv` fails with "ensurepip is not available"
-
-Your Python is missing the venv module. Debian/Ubuntu: `sudo apt install python3-venv`.
-
-### `pip install` fails building a package
+### `uv sync` fails building a package
 
 Likely a missing compiler. Linux: `sudo apt install build-essential libffi-dev`. Windows: install the Build Tools for Visual Studio.
 
@@ -229,7 +183,7 @@ sudo chown root:root front_end/node_modules/electron/dist/chrome-sandbox
 sudo chmod 4755 front_end/node_modules/electron/dist/chrome-sandbox
 ```
 
-Repeat after any `npm install` that reinstalls or upgrades Electron, since extraction resets the ownership.
+Repeat after any `npm install` that reinstalls or upgrades Electron, since extraction resets the ownership. `npm start` and `npm run dev` go through `front_end/scripts/launch-electron.js`, which prints these commands (with the absolute path) when Electron exits abnormally and `chrome-sandbox` is not root-owned with mode 4755.
 
 The confusing part: the `npm start` command often succeeds from the VS Code integrated terminal and fails from a normal one. Electron prefers a user-namespace sandbox and only falls back to the setuid helper when namespaces are unavailable. Ubuntu 24.04 sets `kernel.apparmor_restrict_unprivileged_userns=1`, allowing unprivileged user namespaces only for processes under an AppArmor profile that grants `userns`. VS Code's profile (`/etc/apparmor.d/code`) grants it and child processes inherit that confinement, so the helper is never consulted and the broken ownership stays hidden. A plain terminal runs unconfined, so Electron takes the fallback path and aborts.
 

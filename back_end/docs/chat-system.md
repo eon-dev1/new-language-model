@@ -1,78 +1,10 @@
 # Chat & AI Translation System
 
-## Overview
-
-The NLM backend provides AI-assisted translation through two streaming endpoints:
-
-1. **General chat** (`POST /api/chat/stream`) — open-ended conversation with tool access to all project data
-2. **Verse translation** (`POST /api/verses/.../translate-stream`, `translate-batch-stream`, `translate-batch-resume`) — focused translation workflow with approval gate per verse
-
-Both share the same core infrastructure: an LLM provider abstraction, a streaming tool-use loop, and a tool registry.
-
-## Architecture
-
-```
-Frontend (ChatDrawer / BibleReader)
-    |
-    | POST /api/chat/stream  or  /api/verses/.../translate-*-stream
-    | (SSE — Server-Sent Events)
-    v
-+--------------------------------------------------+
-|  routes/chat.py  or  routes/translate.py          |
-|  - Assembles system prompt and context            |
-|  - Gets provider from config                      |
-|  - Calls run_tool_loop()                          |
-+--------------------------------------------------+
-    |
-    v
-+--------------------------------------------------+
-|  shared/llm_tool_loop.py                          |
-|  - Async generator yielding SSE events            |
-|  - Executes read tools automatically              |
-|  - Pauses on write tools for approval             |
-|  - Three-layer context budget                     |
-+--------------------------------------------------+
-    |                         |
-    v                         v
-+------------------+  +------------------+
-| utils/           |  | shared/          |
-| llm_provider.py  |  | tool_registry.py |
-| - Anthropic SDK  |  | - 21 tools       |
-| - OpenRouter     |  | - read/write     |
-| - Local LLM      |  | - dispatch       |
-+------------------+  +------------------+
-                              |
-                              v
-                      MongoDB (via MCP tool implementations)
-```
-
 ## LLM Provider (`utils/llm_provider.py`)
 
 `get_provider()` returns the right provider class based on `llm_provider` in `~/.nlm/chat_config.json`.
 
-| Provider | Class | Notes |
-|----------|-------|-------|
-| `"anthropic"` | `AnthropicProvider` | Direct Anthropic API |
-| `"openrouter"` | `AnthropicProvider` (non-Qwen) or `OpenAIProvider` (Qwen) | Routes through `https://openrouter.ai/api`; Qwen models use the OpenAI-compatible endpoint via `utils/openai_provider.py` |
-| `"local"` | `AnthropicProvider` | Points to a local llama.cpp server; llama.cpp supports `/v1/messages` natively |
-
-**Thinking support**: When enabled, uses beta header `interleaved-thinking-2025-05-14` with a budget of 8,000 tokens and max output of 16,192 tokens. Auto-disabled for local providers and Haiku models.
-
-**Configuration** is loaded from `~/.nlm/chat_config.json` via `shared/chat_config.py`:
-
-```json
-{
-  "llm_provider": "anthropic",
-  "anthropic_api_key": "sk-ant-...",
-  "anthropic_model": "claude-sonnet-4-6",
-  "openrouter_api_key": "",
-  "openrouter_model": "anthropic/claude-sonnet-4.6",
-  "local_base_url": "http://127.0.0.1:8080",
-  "local_model": "default",
-  "local_context_window": 128000,
-  "thinking_enabled": true
-}
-```
+**Configuration** is loaded from `~/.nlm/chat_config.json` via `shared/chat_config.py`.
 
 The config file is auto-created with defaults on first access. Permissions: directory `0o700`, file `0o600` (owner-only). The `get_public_config()` function masks the API key for frontend display.
 
@@ -95,37 +27,21 @@ The config file is auto-created with defaults on first access. Permissions: dire
 
 When any budget is exceeded, the loop emits a notification and stops.
 
-### Write-Tool Approval Gate
+### Write-Tool Approvals
 
-Tools are classified as **read** or **write** in the tool registry. Read tools execute automatically. When the LLM requests a write tool:
-
-1. Read tools in the same batch execute normally
-2. The first write tool triggers a `tool_approval` SSE event
-3. The stream pauses (returns `done` event)
-4. Frontend displays the proposed action for user review
-5. User approves or rejects via `POST /api/chat/tool-result`
-6. The loop resumes with the decision
+Tools are classified as **read** or **write** in the tool registry. Read tools execute automatically.
 
 Per-tool-result truncation: each result is capped at 25K characters with boundary-aware JSON cutting.
 
 ## Tool Registry (`shared/tool_registry.py`)
 
-21 tools sourced from MCP server implementations (see `_TOOL_DEFINITIONS` in `shared/tool_registry.py`). Each tool has metadata flags:
+Tools are sourced from MCP server implementations (see `_TOOL_DEFINITIONS` in `shared/tool_registry.py`). Each tool has metadata flags:
 
 | Flag | Purpose |
 |------|---------|
 | `readonly: true` | Executes without approval (default) |
 | `readonly: false` | Requires user approval before execution |
 | `translation_only: true` | Excluded by default; only included when caller passes `translation_only=True` |
-
-Both general chat and translation endpoints pass `translation_only=True`, so `propose_verse_translation` is available in both contexts. The flag exists so that other future callers (e.g., a read-only query mode) can exclude it.
-
-**Write tools** (require approval):
-- `upsert_dictionary_entries`
-- `update_grammar_category`
-- `propose_verse_translation`
-
-`get_tools()` accepts `readonly` and `translation_only` filters. `call_tool()` dispatches to the underlying MCP tool function.
 
 ## SSE Event Protocol
 
@@ -188,41 +104,7 @@ The batch system prompt is signed with a per-process ephemeral key (`os.urandom(
 
 The `_messages_snapshot_gen()` wrapper intercepts `tool_approval` events from `run_tool_loop` and injects the full `messages` list as `messages_snapshot`. This allows the frontend to echo back the complete conversation state on resume without the backend persisting it (batch translation is stateless on the backend).
 
-## Connection Models
-
-Two MongoDB connection patterns coexist:
-
-| Pattern | Location | Lifecycle | Used By |
-|---------|----------|-----------|---------|
-| `get_db()` | `routes/dependencies.py` | Per-request (connect/disconnect) | CRUD endpoints (bible_reader, dictionary, grammar, etc.) |
-| `get_mongodb_connector()` | `db_connector/connection.py` | Global singleton | SSE streaming endpoints (chat, translate) |
-
-**When to use which**: Use `get_db()` for simple request/response endpoints. Use `get_mongodb_connector()` for long-lived SSE streams that outlive a single HTTP request cycle — the singleton stays connected across multiple tool-loop iterations.
-
 ## Skills
 
-Skill files live in `back_end/prompts/skills/`. Three patterns exist:
+Skill files live in `back_end/prompts/skills/`
 
-| Skill | Files | Discoverable | Injection |
-|-------|-------|-------------|-----------|
-| `generate-dictionary-entries` | `skill.json` + `SKILL.md` | Yes (via `GET /api/chat/skills`) | User-triggered |
-| `translation-triologue` | `SKILL.md` only | No | Auto-injected when `chat_mode == "think_harder"` (`routes/chat.py:102–126`) |
-| `verse-translation` | `SKILL.md` only | No | Auto-loaded at startup into the translate route system prompt (`routes/translate.py:60`) |
-| `translation-roundtable` | `SKILL.md` only | No | On disk; not loaded by any route — available for manual use |
-| `verse_translation_tools` | `SKILL.md` only | No | On disk; not loaded by any route — available for manual use |
-
-When `think_harder` mode is active, the triologue skill content is appended to the last user message before sending to the LLM (`routes/chat.py:102-126`).
-
-## Key Source Files
-
-| File | Purpose |
-|------|---------|
-| `shared/llm_tool_loop.py` | Shared streaming tool-use loop |
-| `utils/llm_provider.py` | LLM provider abstraction (Anthropic, OpenRouter, local) |
-| `utils/openai_provider.py` | OpenAI-compatible provider for Qwen models via OpenRouter |
-| `shared/tool_registry.py` | Tool definitions, dispatch, read/write classification |
-| `shared/chat_config.py` | `~/.nlm/chat_config.json` management |
-| `routes/chat.py` | Chat streaming + tool-result endpoints |
-| `routes/translate.py` | Single + batch translation endpoints |
-| `utils/chat_context.py` | Assembles MongoDB data context for system prompt |
-| `shared/system_prompt.py` | Static system prompt for general chat |

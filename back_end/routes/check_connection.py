@@ -1,40 +1,43 @@
 # check_connection.py
 """
-Health check endpoint for MongoDB connection status.
+Health check endpoint for the SQLite database.
 
-Returns connection status, database name, server info, and collection count.
+This is the readiness probe the Electron main process polls during startup; it
+only reads the status code. The body reports whether the database answered.
 """
 
-from fastapi import APIRouter, Depends
-from typing import Dict, Any
 import logging
-from db_connector.connection import MongoDBConnector
-from .dependencies import get_db, api_error
+from typing import Any
+
+from fastapi import APIRouter
+
+from db_connector.sqlite_connection import run_db
+
+from .dependencies import api_error
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-@router.get("/check-connection", response_model=Dict[str, Any])
-async def check_connection(db: MongoDBConnector = Depends(get_db)) -> Dict[str, Any]:
+@router.get("/check-connection", response_model=dict[str, Any])
+async def check_connection() -> dict[str, Any]:
     """
-    Check MongoDB connection health and return status information.
+    Check that the SQLite database can be opened and answers a query.
+
+    A trivial ``SELECT 1`` on purpose: the probe runs about once a second while the
+    app starts, and an integrity check scans the whole file. The lifespan has
+    already proved the file opens and its schema exists; this shows the process
+    can still reach it.
 
     Returns:
-        dict: Connection status including:
-            - connected (bool): Whether connection is established
-            - database (str): Database name
-            - collections_count (int): Number of collections
-            - server_info (dict): MongoDB server version
-            - ping_success (bool): Whether ping command succeeded
+        dict: ``{"status": "healthy", "connected": True}``
 
     Raises:
-        HTTPException: 500 if connection check fails
+        HTTPException: 500 if the query fails
     """
     try:
-        health_info = await db.health_check()
-        logger.info(f"Health check completed: connected={health_info.get('connected')}")
-        return health_info
+        await run_db(lambda conn: conn.execute("SELECT 1").fetchone())
+        return {"status": "healthy", "connected": True}
 
     except Exception as e:
-        raise api_error("Connection check", e)
+        raise api_error("Connection check", e) from e

@@ -10,11 +10,14 @@ Provides:
 
 import json
 import re
-from datetime import datetime
+import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from utils.schema_enforcer.schema_definition import BOOK_CODE_PATTERN
+from db_connector.sqlite_connection import run_db
+
+BOOK_CODE_PATTERN = r"^[a-z0-9_]+$"
 
 
 class ToolError(Exception):
@@ -69,35 +72,43 @@ def success_response(
     return response
 
 
-async def validate_language(db, language_code: str) -> dict[str, Any]:
+async def validate_language(language_code: str) -> dict[str, Any]:
     """
     Validate that a language exists and return its document.
 
+    The lookup is lowercase and exact: the input is lowercased and compared with
+    ``=`` against the stored code. It does not fold spaces or hyphens, because
+    callers query with ``language_code.lower()`` after validating, so an input
+    that validated but is not the stored code would silently match nothing
+    downstream.
+
     Args:
-        db: MongoDBConnector instance
         language_code: The language code to validate (case-insensitive)
 
     Returns:
-        The language document if found
+        The language document if found (the stored JSON, without an ``_id``)
 
     Raises:
         ToolError: If language doesn't exist (code="not_found")
     """
-    languages = db.get_collection("languages")
+    stored_code = language_code.lower()
 
-    # Case-insensitive lookup
-    doc = await languages.find_one(
-        {"language_code": {"$regex": f"^{re.escape(language_code)}$", "$options": "i"}}
-    )
+    def read(conn: sqlite3.Connection) -> str | None:
+        row = conn.execute(
+            "SELECT data FROM languages WHERE language_code = ?", (stored_code,)
+        ).fetchone()
+        return None if row is None else row[0]
 
-    if doc is None:
+    data = await run_db(read)
+
+    if data is None:
         raise ToolError(
             "not_found",
             f"Language '{language_code}' not found",
             {"language_code": language_code},
         )
 
-    return doc
+    return json.loads(data)
 
 
 def validate_book_code(book_code: str) -> str:
@@ -115,7 +126,7 @@ def validate_book_code(book_code: str) -> str:
     """
     normalized = book_code.lower()
 
-    if not re.match(BOOK_CODE_PATTERN, normalized):
+    if not re.fullmatch(BOOK_CODE_PATTERN, normalized):
         raise ToolError(
             "invalid_input",
             f"Invalid book_code '{book_code}'. Must be lowercase alphanumeric with underscores.",
@@ -158,8 +169,7 @@ def validate_filename(filename: str) -> str:
     basename = Path(filename).name
 
     # Remove .json extension for validation, add back later
-    if basename.endswith(".json"):
-        basename = basename[:-5]
+    basename = basename.removesuffix(".json")
 
     # Reject empty or whitespace-only
     if not basename or not basename.strip():
@@ -170,7 +180,7 @@ def validate_filename(filename: str) -> str:
         )
 
     # Strict pattern: alphanumeric, underscore, hyphen
-    if not re.match(VALID_FILENAME_PATTERN, basename):
+    if not re.fullmatch(VALID_FILENAME_PATTERN, basename):
         raise ToolError(
             "invalid_input",
             f"Invalid filename '{filename}'. Use only letters, numbers, underscore, hyphen.",
@@ -204,7 +214,7 @@ def save_result_to_file(
 
     # Generate or validate filename
     if filename is None:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
         validated_filename = f"{prefix}_{timestamp}.json"
     else:
         validated_filename = validate_filename(filename)
@@ -220,13 +230,13 @@ def save_result_to_file(
 
     # Write file
     try:
-        filepath.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')
+        filepath.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     except OSError as e:
         raise ToolError(
             "write_error",
             f"Failed to write file: {e}",
             {"filepath": str(filepath), "error": str(e)},
-        )
+        ) from e
 
     return {
         "saved_to": str(filepath.resolve()),

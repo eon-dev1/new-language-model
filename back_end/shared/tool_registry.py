@@ -15,38 +15,38 @@ Tool functions live in mcp_server/tools/. This registry:
 import logging
 from typing import Any
 
-# Import tool functions from MCP tools (the single source of truth)
-from mcp_server.tools.language import list_languages, get_language_info
 from mcp_server.tools.bible import (
-    list_bible_books,
-    get_chapter,
     get_bible_chunk,
+    get_chapter,
     get_parallel_verses,
     # save_bible_batches excluded — file-writing tool, not useful for chat
+    list_bible_books,
 )
 from mcp_server.tools.dictionary import (
-    list_dictionary_entries,
     get_dictionary_entry,
+    list_dictionary_entries,
     upsert_dictionary_entries,
 )
 from mcp_server.tools.grammar import (
-    list_grammar_categories,
     get_grammar_category,
+    list_grammar_categories,
     update_grammar_category,
 )
-from mcp_server.tools.word_index import (
-    get_word_index,
-    get_words_not_in_dictionary,
-    get_word_frequency_list,
+
+# Import tool functions from MCP tools (the single source of truth)
+from mcp_server.tools.language import get_language_info, list_languages
+from mcp_server.tools.memories import (
+    list_correction_log,
+    list_language_notes,
+    search_correction_log,
+    search_language_notes,
 )
 from mcp_server.tools.phrase_index import get_phrase_context
-from mcp_server.tools.memories import (
-    list_language_notes,
-    search_language_notes,
-    list_correction_log,
-    search_correction_log,
+from mcp_server.tools.word_index import (
+    get_word_frequency_list,
+    get_word_index,
+    get_words_not_in_dictionary,
 )
-
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 # Async stub for propose_verse_translation.
 # write tool is short-circuited before call_tool in run_tool_loop.
 # Must be awaitable for any theoretical edge-case resume paths.
-async def _propose_verse_translation_stub(db, **kwargs):
+async def _propose_verse_translation_stub(**kwargs):
     return kwargs
 
 
@@ -221,7 +221,7 @@ _TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "get_dictionary_entry",
-        "description": "Get a specific dictionary entry by word (exact match). Returns definition, part of speech, and examples.",
+        "description": "Get a specific dictionary entry by word (case and surrounding spaces are ignored). Returns definition, part of speech, and examples.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -231,7 +231,7 @@ _TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "word": {
                     "type": "string",
-                    "description": "Word to look up (exact match)",
+                    "description": "Word to look up (case and surrounding spaces are ignored)",
                 },
             },
             "required": ["language_code", "word"],
@@ -625,22 +625,23 @@ def get_tools(readonly: bool = True, translation_only: bool = False) -> list[dic
         if tool_def.get("translation_only", False) and not translation_only:
             continue
         # Return clean Anthropic format (strip our internal metadata flags)
-        tools.append({
-            "name": tool_def["name"],
-            "description": tool_def["description"],
-            "input_schema": tool_def["input_schema"],
-        })
+        tools.append(
+            {
+                "name": tool_def["name"],
+                "description": tool_def["description"],
+                "input_schema": tool_def["input_schema"],
+            }
+        )
     return tools
 
 
-async def call_tool(name: str, args: dict[str, Any], db) -> dict[str, Any]:
+async def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """
     Dispatch a tool call by name.
 
     Args:
         name: Tool name (must match a key in _TOOL_FUNCTIONS)
-        args: Tool arguments (passed as kwargs to the function, after db)
-        db: MongoDBConnector instance
+        args: Tool arguments (passed as kwargs to the function)
 
     Returns:
         Tool result dict
@@ -658,13 +659,13 @@ async def call_tool(name: str, args: dict[str, Any], db) -> dict[str, Any]:
     # Log arg *keys* only, not values: this is the single dispatch point for every
     # in-app tool call, and values can be arbitrarily large model output. Keys are what
     # diagnose an argument-shape mismatch (a model inventing a parameter binds straight
-    # through `func(db, **args)` and raises TypeError with no other trace).
+    # through `func(**args)` and raises TypeError with no other trace).
     logger.info(
         f"call_tool dispatch name={name!r} write={is_write_tool(name)} "
         f"arg_keys={sorted(args.keys())}"
     )
 
-    result = await func(db, **args)
+    result = await func(**args)
 
     if isinstance(result, dict) and "error" in result:
         err = result["error"]

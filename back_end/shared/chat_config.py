@@ -48,7 +48,7 @@ def load_config() -> dict[str, Any]:
         return dict(DEFAULT_CONFIG)
 
     try:
-        data = json.loads(CONFIG_FILE.read_text(encoding='utf-8'))
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
 
         # (1) One-time secret hygiene — gated on stale CREDENTIAL keys.
         # Fires at most once: after the pop the keys are gone, and neither
@@ -79,7 +79,7 @@ def load_config() -> dict[str, Any]:
 def save_config(config: dict[str, Any]) -> None:
     """Save chat config to disk."""
     _ensure_config_dir()
-    CONFIG_FILE.write_text(json.dumps(config, indent=2), encoding='utf-8')
+    CONFIG_FILE.write_text(json.dumps(config, indent=2), encoding="utf-8")
     CONFIG_FILE.chmod(stat.S_IRUSR | stat.S_IWUSR)  # 0o600 — owner read/write only
 
 

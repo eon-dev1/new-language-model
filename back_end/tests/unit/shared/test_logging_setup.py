@@ -1,13 +1,13 @@
 import logging
 
-import pytest
-
-from shared.logging_setup import redact, _RedactingFormatter
+from shared.logging_setup import _RedactingFormatter, redact
 
 
 class TestRedact:
     def test_strips_userinfo_from_uri(self):
-        assert redact("mongodb://nlm_app:s3cret@localhost:27019/db") == "mongodb://localhost:27019/db"
+        assert (
+            redact("mongodb://nlm_app:s3cret@localhost:27019/db") == "mongodb://localhost:27019/db"
+        )
 
     def test_strips_userinfo_from_srv_uri(self):
         text = "connecting to mongodb+srv://user:p%40ss@cluster0.mongodb.net/db failed"
@@ -42,12 +42,17 @@ class TestRedactingFormatter:
             raise ValueError("connect failed: mongodb://nlm_app:s3cret@localhost:27019/db")
         except ValueError:
             import sys
+
             record = logging.LogRecord(
-                name="db_connector.connection", level=logging.ERROR,
-                pathname=__file__, lineno=1, msg="Connection error",
-                args=(), exc_info=sys.exc_info(),
+                name="db_connector.connection",
+                level=logging.ERROR,
+                pathname=__file__,
+                lineno=1,
+                msg="Connection error",
+                args=(),
+                exc_info=sys.exc_info(),
             )
         out = formatter.format(record)
-        assert "Traceback" in out          # traceback really was rendered
+        assert "Traceback" in out  # traceback really was rendered
         assert "s3cret" not in out
         assert "mongodb://localhost:27019/db" in out

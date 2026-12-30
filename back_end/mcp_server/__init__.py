@@ -1,7 +1,7 @@
 """
 NLM Database MCP Server
 
-Exposes MongoDB collections to Claude Code/Desktop for AI-assisted
+Exposes the NLM SQLite database to Claude Code/Desktop for AI-assisted
 dictionary generation, grammar analysis, and translation verification.
 """
 
