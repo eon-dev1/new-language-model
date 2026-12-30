@@ -13,17 +13,16 @@ Used by:
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
-from typing import Any, AsyncGenerator
+import sqlite3
+from collections.abc import AsyncGenerator
+from typing import Any
 
-from bson import ObjectId
-
+from db_connector.sqlite_connection import run_db
 from shared.chat_config import load_config
+from shared.storage_conventions import utc_now_iso
 from shared.tool_registry import call_tool, is_write_tool
 
 logger = logging.getLogger(__name__)
-
-CONVERSATIONS_COLLECTION = "chat_conversations"
 
 # --- Context budget constants ---
 MAX_TOOL_RESULT_CHARS = 25_000
@@ -53,11 +52,11 @@ def _truncate_tool_result(result_str: str) -> str:
     if len(result_str) <= MAX_TOOL_RESULT_CHARS:
         return result_str
     # Try to find a clean JSON boundary (end of object/array element)
-    cut = result_str.rfind('},', 0, MAX_TOOL_RESULT_CHARS)
+    cut = result_str.rfind("},", 0, MAX_TOOL_RESULT_CHARS)
     if cut > MAX_TOOL_RESULT_CHARS * 0.5:
-        return result_str[:cut + 1] + ']\n\n[Result truncated — exceeded 25K char limit]'
+        return result_str[: cut + 1] + "]\n\n[Result truncated — exceeded 25K char limit]"
     # Fallback: raw character cut
-    return result_str[:MAX_TOOL_RESULT_CHARS] + '\n\n[Result truncated — exceeded 25K char limit]'
+    return result_str[:MAX_TOOL_RESULT_CHARS] + "\n\n[Result truncated — exceeded 25K char limit]"
 
 
 async def run_tool_loop(
@@ -65,12 +64,11 @@ async def run_tool_loop(
     messages: list[dict],
     system: str,
     tools: list[dict],
-    db,
     conversation_id: str | None = None,
     context_window: int = 200_000,
     thinking_enabled: bool = False,
     pace_seconds: float = 0,
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[str]:
     """Shared LLM streaming + tool execution loop. Yields SSE data lines.
 
     Handles: text streaming, tool execution, write-tool approval gate,
@@ -97,7 +95,9 @@ async def run_tool_loop(
         tool_calls = []
         thinking_blocks: list[dict] = []
 
-        async for event in provider.stream_chat(messages, system, tools, thinking_enabled=thinking_enabled):
+        async for event in provider.stream_chat(
+            messages, system, tools, thinking_enabled=thinking_enabled
+        ):
             if event["type"] == "text":
                 collected_text += event["content"]
                 yield f"data: {json.dumps(event)}\n\n"
@@ -107,11 +107,13 @@ async def run_tool_loop(
                 yield f"data: {json.dumps(event)}\n\n"
 
             elif event["type"] == "thinking_block":
-                thinking_blocks.append({
-                    "type": "thinking",
-                    "thinking": event["thinking"],
-                    "signature": event["signature"],
-                })
+                thinking_blocks.append(
+                    {
+                        "type": "thinking",
+                        "thinking": event["thinking"],
+                        "signature": event["signature"],
+                    }
+                )
 
             elif event["type"] == "tool_use":
                 tool_calls.append(event)
@@ -127,7 +129,9 @@ async def run_tool_loop(
                     "max_tokens": context_window,
                 }
                 if event.get("cache_creation_input_tokens"):
-                    context_payload["cache_creation_input_tokens"] = event["cache_creation_input_tokens"]
+                    context_payload["cache_creation_input_tokens"] = event[
+                        "cache_creation_input_tokens"
+                    ]
                 if event.get("cache_read_input_tokens"):
                     context_payload["cache_read_input_tokens"] = event["cache_read_input_tokens"]
                 yield f"data: {json.dumps(context_payload)}\n\n"
@@ -146,16 +150,17 @@ async def run_tool_loop(
         if not tool_calls:
             if conversation_id and full_response_text:
                 await _append_message(
-                    db, conversation_id, "assistant",
-                    full_response_text, response_tool_calls or None,
+                    conversation_id,
+                    "assistant",
+                    full_response_text,
+                    response_tool_calls or None,
                     thinking_content=full_thinking_text or None,
                 )
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
             return
 
         # Track tool names for persistence
-        for tc in tool_calls:
-            response_tool_calls.append(tc["name"])
+        response_tool_calls.extend(tc["name"] for tc in tool_calls)
 
         # --- Budget checks (three layers) ---
         tool_call_count += len(tool_calls)
@@ -166,8 +171,10 @@ async def run_tool_loop(
             full_response_text += msg
             if conversation_id:
                 await _append_message(
-                    db, conversation_id, "assistant",
-                    full_response_text, response_tool_calls or None,
+                    conversation_id,
+                    "assistant",
+                    full_response_text,
+                    response_tool_calls or None,
                     thinking_content=full_thinking_text or None,
                 )
             yield f"data: {json.dumps({'type': 'text', 'content': msg})}\n\n"
@@ -180,8 +187,10 @@ async def run_tool_loop(
             full_response_text += msg
             if conversation_id:
                 await _append_message(
-                    db, conversation_id, "assistant",
-                    full_response_text, response_tool_calls or None,
+                    conversation_id,
+                    "assistant",
+                    full_response_text,
+                    response_tool_calls or None,
                     thinking_content=full_thinking_text or None,
                 )
             yield f"data: {json.dumps({'type': 'text', 'content': msg})}\n\n"
@@ -194,8 +203,10 @@ async def run_tool_loop(
             full_response_text += msg
             if conversation_id:
                 await _append_message(
-                    db, conversation_id, "assistant",
-                    full_response_text, response_tool_calls or None,
+                    conversation_id,
+                    "assistant",
+                    full_response_text,
+                    response_tool_calls or None,
                     thinking_content=full_thinking_text or None,
                 )
             yield f"data: {json.dumps({'type': 'text', 'content': msg})}\n\n"
@@ -203,18 +214,18 @@ async def run_tool_loop(
             return
 
         # Build assistant content: thinking blocks first (required by Anthropic API), then text and tool_use
-        assistant_content = []
-        for tb in thinking_blocks:
-            assistant_content.append(tb)
+        assistant_content = list(thinking_blocks)
         if collected_text:
             assistant_content.append({"type": "text", "text": collected_text})
-        for tc in tool_calls:
-            assistant_content.append({
+        assistant_content.extend(
+            {
                 "type": "tool_use",
                 "id": tc["id"],
                 "name": tc["name"],
                 "input": tc["input"],
-            })
+            }
+            for tc in tool_calls
+        )
         messages.append({"role": "assistant", "content": assistant_content})
 
         # Execute tools — reads run immediately, first write pauses for approval
@@ -227,34 +238,42 @@ async def run_tool_loop(
             if is_write_tool(name):
                 if pending_write is None:
                     pending_write = tc
-                tool_results.append({
-                    "type": "tool_result",
-                    "tool_use_id": tc["id"],
-                    "content": json.dumps({"status": "awaiting_approval"}),
-                })
+                tool_results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tc["id"],
+                        "content": json.dumps({"status": "awaiting_approval"}),
+                    }
+                )
                 continue
 
             # Execute read tools regardless of position
             try:
-                result = await call_tool(name, tc["input"], db)
+                result = await call_tool(name, tc["input"])
                 result_str = _truncate_tool_result(json.dumps(result, default=str))
                 _preview = result_str[:500]
                 yield f"data: {json.dumps({'type': 'tool_result', 'name': name, 'preview': _preview})}\n\n"
                 total_result_chars += len(result_str)
-                tool_results.append({
-                    "type": "tool_result",
-                    "tool_use_id": tc["id"],
-                    "content": result_str,
-                })
+                tool_results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tc["id"],
+                        "content": result_str,
+                    }
+                )
             except Exception as e:
                 logger.exception(f"Tool call error ({name})")
-                tool_results.append({
-                    "type": "tool_result",
-                    "tool_use_id": tc["id"],
-                    # Exception class only — enough for the model to tell a malformed-argument
-                    # TypeError from a data-layer failure, without relaying exception text.
-                    "content": json.dumps({"error": f"Tool '{name}' failed ({type(e).__name__})"}),
-                })
+                tool_results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tc["id"],
+                        # Exception class only — enough for the model to tell a malformed-argument
+                        # TypeError from a data-layer failure, without relaying exception text.
+                        "content": json.dumps(
+                            {"error": f"Tool '{name}' failed ({type(e).__name__})"}
+                        ),
+                    }
+                )
 
         # If a write tool needs approval, save state and pause
         if pending_write is not None:
@@ -262,7 +281,10 @@ async def run_tool_loop(
 
             if conversation_id:
                 await _save_pending_tool_call(
-                    db, conversation_id, messages, pending_write, system,
+                    conversation_id,
+                    messages,
+                    pending_write,
+                    system,
                     thinking_enabled=thinking_enabled,
                 )
 
@@ -276,59 +298,85 @@ async def run_tool_loop(
 
 
 async def _save_pending_tool_call(
-    db, conversation_id: str, messages: list[dict], tool_call: dict,
+    conversation_id: str,
+    messages: list[dict],
+    tool_call: dict,
     system_prompt: str | None = None,
     thinking_enabled: bool = False,
 ) -> None:
     """Save conversation state so a paused write-tool stream can be resumed."""
     try:
-        coll = db.get_collection(CONVERSATIONS_COLLECTION)
         pending_data: dict[str, Any] = {
             "call_id": tool_call["id"],
             "tool_name": tool_call["name"],
             "input": tool_call["input"],
             "messages_snapshot": messages,  # Anthropic-format
             "thinking_enabled": thinking_enabled,
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": utc_now_iso(),
         }
         if system_prompt:
             pending_data["system_prompt"] = system_prompt
-        await coll.update_one(
-            {"_id": ObjectId(conversation_id)},
-            {"$set": {
-                "pending_tool_call": pending_data,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }},
-        )
+        # The snapshot can be tens of kilobytes; it is serialized before the write
+        # transaction opens so the lock is held only for the UPDATE.
+        pending_json = json.dumps(pending_data)
+        parameters = {
+            "id": conversation_id,
+            "pending": pending_json,
+            "timestamp": utc_now_iso(),
+        }
+
+        def save(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                "UPDATE chat_conversations "
+                "SET pending_tool_call = :pending, updated_at = :timestamp WHERE id = :id",
+                parameters,
+            )
+
+        await run_db(save, write=True)
     except Exception as e:
-        logger.warning(f"Failed to save pending tool call: {e}")
+        logger.warning(
+            f"Failed to save pending tool call for conversation {conversation_id!r}: {e}"
+        )
 
 
 async def _append_message(
-    db, conversation_id: str, role: str, content: str,
+    conversation_id: str,
+    role: str,
+    content: str,
     tool_calls: list[str] | None = None,
     thinking_content: str | None = None,
 ) -> None:
-    """Append a message to a conversation and update metadata."""
+    """Append a message to a conversation and update its counter and timestamp."""
     try:
-        coll = db.get_collection(CONVERSATIONS_COLLECTION)
-        msg: dict[str, Any] = {
+        parameters = {
+            "id": conversation_id,
             "role": role,
             "content": content,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": utc_now_iso(),
+            "tool_calls": json.dumps(tool_calls) if tool_calls else None,
+            "thinking_content": thinking_content or None,
         }
-        if tool_calls:
-            msg["tool_calls"] = tool_calls
-        if thinking_content:
-            msg["thinking_content"] = thinking_content
 
-        await coll.update_one(
-            {"_id": ObjectId(conversation_id)},
-            {
-                "$push": {"messages": msg},
-                "$inc": {"message_count": 1},
-                "$set": {"updated_at": datetime.now(timezone.utc).isoformat()},
-            },
-        )
+        def append(conn: sqlite3.Connection) -> None:
+            # An aggregate with no GROUP BY yields one row even for a conversation with
+            # no messages, so the first message gets seq 0. A conversation that does not
+            # exist fails the foreign key and rolls both statements back.
+            conn.execute(
+                "INSERT INTO messages (conversation_id, seq, role, content, timestamp, "
+                "tool_calls, thinking_content) "
+                "SELECT :id, COALESCE(MAX(seq), -1) + 1, :role, :content, :timestamp, "
+                ":tool_calls, :thinking_content FROM messages WHERE conversation_id = :id",
+                parameters,
+            )
+            # Recounted, not incremented: the counter then stays right even if a row was
+            # ever added or removed outside this function.
+            conn.execute(
+                "UPDATE chat_conversations SET "
+                "message_count = (SELECT COUNT(*) FROM messages WHERE conversation_id = :id), "
+                "updated_at = :timestamp WHERE id = :id",
+                parameters,
+            )
+
+        await run_db(append, write=True)
     except Exception as e:
-        logger.warning(f"Failed to persist message to conversation {conversation_id}: {e}")
+        logger.warning(f"Failed to persist message to conversation {conversation_id!r}: {e}")

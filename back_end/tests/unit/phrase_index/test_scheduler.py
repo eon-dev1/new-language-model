@@ -7,13 +7,10 @@ Run with: pytest tests/unit/phrase_index/test_scheduler.py -v
 """
 
 import asyncio
-from unittest.mock import MagicMock
 
 import pytest
 
 from utils.phrase_index import scheduler as sched_mod
-
-from .conftest import MockDB
 
 
 @pytest.fixture
@@ -28,24 +25,12 @@ def spy_builder(monkeypatch):
     """Replace build_phrase_index with a call-count spy that succeeds fast."""
     calls: list[str] = []
 
-    async def _fake_build(db, language_code):
+    async def _fake_build(language_code):
         calls.append(language_code)
         return {"phrases_emitted": 0, "verses_processed": 0, "duration_ms": 0}
 
     monkeypatch.setattr(sched_mod, "build_phrase_index", _fake_build)
     return calls
-
-
-@pytest.fixture
-def mock_connector(monkeypatch):
-    """Replace get_mongodb_connector with a MockDB provider."""
-    db = MockDB()
-
-    async def _fake_connector():
-        return db
-
-    monkeypatch.setattr(sched_mod, "get_mongodb_connector", _fake_connector)
-    return db
 
 
 @pytest.fixture(autouse=True)
@@ -62,7 +47,8 @@ def reset_scheduler_state():
 
 @pytest.mark.asyncio
 async def test_end_to_end_regression_non_base_actually_rebuilds(
-    fast_debounce, spy_builder, mock_connector,
+    fast_debounce,
+    spy_builder,
 ):
     """
     Load-bearing: a schedule() for a non-base lang MUST cause build_phrase_index
@@ -76,7 +62,8 @@ async def test_end_to_end_regression_non_base_actually_rebuilds(
 
 @pytest.mark.asyncio
 async def test_two_puts_within_window_coalesce(
-    fast_debounce, spy_builder, mock_connector,
+    fast_debounce,
+    spy_builder,
 ):
     """Two calls inside the debounce window → one rebuild after it settles."""
     await sched_mod.schedule("bughotu")
@@ -88,7 +75,8 @@ async def test_two_puts_within_window_coalesce(
 
 @pytest.mark.asyncio
 async def test_burst_of_calls_cancels_pending(
-    fast_debounce, spy_builder, mock_connector,
+    fast_debounce,
+    spy_builder,
 ):
     """A burst of N schedule() calls collapses to exactly one rebuild."""
     for _ in range(10):
@@ -100,7 +88,8 @@ async def test_burst_of_calls_cancels_pending(
 
 @pytest.mark.asyncio
 async def test_base_language_short_circuits(
-    fast_debounce, spy_builder, mock_connector,
+    fast_debounce,
+    spy_builder,
 ):
     """schedule('english') is a no-op — no builder call, no task queued."""
     await sched_mod.schedule("english")
@@ -111,7 +100,8 @@ async def test_base_language_short_circuits(
 
 @pytest.mark.asyncio
 async def test_scheduler_defensive_lowercase(
-    fast_debounce, spy_builder, mock_connector,
+    fast_debounce,
+    spy_builder,
 ):
     """
     schedule('English') short-circuits as if it were 'english' — catches
@@ -124,7 +114,8 @@ async def test_scheduler_defensive_lowercase(
 
 @pytest.mark.asyncio
 async def test_pending_cleaned_up_after_completion(
-    fast_debounce, spy_builder, mock_connector,
+    fast_debounce,
+    spy_builder,
 ):
     """_pending has no entry once the rebuild finishes."""
     await sched_mod.schedule("bughotu")
@@ -134,10 +125,12 @@ async def test_pending_cleaned_up_after_completion(
 
 @pytest.mark.asyncio
 async def test_builder_exception_logged_not_raised(
-    fast_debounce, mock_connector, monkeypatch,
+    fast_debounce,
+    monkeypatch,
 ):
     """A builder exception inside _debounced_rebuild is logged, not raised."""
-    async def _raiser(db, language_code):
+
+    async def _raiser(language_code):
         raise RuntimeError("simulated build failure")
 
     monkeypatch.setattr(sched_mod, "build_phrase_index", _raiser)
@@ -150,7 +143,8 @@ async def test_builder_exception_logged_not_raised(
 
 @pytest.mark.asyncio
 async def test_global_lock_serializes_concurrent_rebuilds(
-    fast_debounce, mock_connector, monkeypatch,
+    fast_debounce,
+    monkeypatch,
 ):
     """
     Single global _rebuild_lock serializes concurrent rebuilds. Prove that
@@ -159,7 +153,7 @@ async def test_global_lock_serializes_concurrent_rebuilds(
     inside = {"count": 0, "max": 0}
     inside_lock = asyncio.Lock()
 
-    async def _slow_build(db, language_code):
+    async def _slow_build(language_code):
         async with inside_lock:
             inside["count"] += 1
             inside["max"] = max(inside["max"], inside["count"])
@@ -179,7 +173,8 @@ async def test_global_lock_serializes_concurrent_rebuilds(
 
 @pytest.mark.asyncio
 async def test_inflight_cancel_releases_lock_and_self_heals(
-    fast_debounce, mock_connector, monkeypatch,
+    fast_debounce,
+    monkeypatch,
 ):
     """
     Evidence for accepted failure mode #2: an in-flight cancel produces a
@@ -188,7 +183,7 @@ async def test_inflight_cancel_releases_lock_and_self_heals(
     """
     step = {"phase": "idle"}
 
-    async def _slow_build(db, language_code):
+    async def _slow_build(language_code):
         step["phase"] = "started"
         # Long enough that a new schedule() can arrive during the build.
         await asyncio.sleep(fast_debounce * 4)
@@ -209,7 +204,7 @@ async def test_inflight_cancel_releases_lock_and_self_heals(
     # Swap the builder to a fast success so the second run wraps up quickly.
     fast_calls: list[str] = []
 
-    async def _fast(db, language_code):
+    async def _fast(language_code):
         fast_calls.append(language_code)
 
     monkeypatch.setattr(sched_mod, "build_phrase_index", _fast)
@@ -217,7 +212,8 @@ async def test_inflight_cancel_releases_lock_and_self_heals(
     await asyncio.sleep(fast_debounce * 6)
 
     # First task was cancelled mid-build.
-    assert first_task is not None and first_task.done()
+    assert first_task is not None
+    assert first_task.done()
 
     # Lock is released — the second rebuild ran (not stuck).
     assert fast_calls == ["bughotu"]

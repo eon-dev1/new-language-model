@@ -5,7 +5,6 @@ import { app, BrowserWindow, Menu, MenuItemConstructorOptions, ipcMain, dialog, 
 import * as path from 'path';
 import { getStartupPreference } from './devtools-manager';
 import { ensureBackendRunning, stopBackend, isBackendManagedByUs } from './backend-manager';
-import { ensureMongodRunning, stopMongod } from './mongod-manager';
 
 // Initialize DevTools manager and get saved state
 // We'll pass the mainWindow after it's created
@@ -137,13 +136,12 @@ app.on('window-all-closed', () => {
   app.quit();
 });
 
-// Clean up backend and mongod when app is quitting
+// Clean up the backend when app is quitting
 app.on('will-quit', () => {
   if (isBackendManagedByUs()) {
     console.log("App quitting - stopping backend server we started...");
-    stopBackend();  // backend first (holds DB connections)
+    stopBackend();
   }
-  stopMongod();   // then mongod (no-op if not managed by us)
   closeLog();     // flush and close log stream last
 });
 
@@ -188,25 +186,6 @@ app.on('activate', () => {
 });
 
 app.whenReady().then(async () => {
-  console.log("App is ready. Starting bundled mongod...");
-
-  const mongodReady = await ensureMongodRunning();
-  if (!mongodReady) {
-    console.warn("Bundled mongod could not start.");
-    const { response } = await dialog.showMessageBox({
-      type: 'warning',
-      title: 'Database Unavailable',
-      message: 'The bundled database could not be started.',
-      detail: 'Try re-installing the application if the problem persists.',
-      buttons: ['Quit', 'Continue Anyway'],
-      defaultId: 0,
-    });
-    if (response === 0) {
-      app.quit();
-      return;
-    }
-  }
-
   console.log("Ensuring backend is running...");
 
   const backendReady = await ensureBackendRunning();
@@ -216,7 +195,7 @@ app.whenReady().then(async () => {
       type: 'error',
       title: 'Backend Failed to Start',
       message: 'The NLM backend server could not be started.',
-      detail: 'Check that Python and the virtual environment are correctly installed in nlm_backend_venv.',
+      detail: 'Check that the Python virtual environment exists at .venv in the repo root. Run `npm run setup` (or `uv sync` at the repo root) to create it.',
       buttons: ['Quit'],
       defaultId: 0,
     });

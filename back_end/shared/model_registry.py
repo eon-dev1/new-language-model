@@ -12,52 +12,76 @@ from typing import Literal
 
 @dataclass(frozen=True)
 class ModelInfo:
-    id: str                    # API model ID (e.g. "claude-sonnet-4-6")
-    label: str                 # Display name (e.g. "Sonnet 4.6")
-    context_window: int        # Max input tokens
-    supports_thinking: bool    # Whether extended thinking is available
-    provider: str              # "anthropic" or "openrouter"
+    id: str  # API model ID (e.g. "claude-sonnet-4-6")
+    label: str  # Display name (e.g. "Sonnet 4.6")
+    context_window: int  # Max input tokens
+    supports_thinking: bool  # Whether extended thinking is available
+    provider: str  # "anthropic" or "openrouter"
     api_format: Literal["anthropic", "openai"] = "anthropic"  # Wire format for provider routing
 
 
 # Direct Anthropic models
 ANTHROPIC_MODELS: dict[str, ModelInfo] = {
     "claude-opus-4-6": ModelInfo(
-        id="claude-opus-4-6", label="Opus 4.6",
-        context_window=1_000_000, supports_thinking=True, provider="anthropic",
+        id="claude-opus-4-6",
+        label="Opus 4.6",
+        context_window=1_000_000,
+        supports_thinking=True,
+        provider="anthropic",
     ),
     "claude-sonnet-4-6": ModelInfo(
-        id="claude-sonnet-4-6", label="Sonnet 4.6",
-        context_window=1_000_000, supports_thinking=True, provider="anthropic",
+        id="claude-sonnet-4-6",
+        label="Sonnet 4.6",
+        context_window=1_000_000,
+        supports_thinking=True,
+        provider="anthropic",
     ),
     "claude-haiku-4-5-20251001": ModelInfo(
-        id="claude-haiku-4-5-20251001", label="Haiku 4.5",
-        context_window=200_000, supports_thinking=False, provider="anthropic",
+        id="claude-haiku-4-5-20251001",
+        label="Haiku 4.5",
+        context_window=200_000,
+        supports_thinking=False,
+        provider="anthropic",
     ),
 }
 
 # OpenRouter models (note: dot notation in IDs, e.g. "4.6" not "4-6")
 OPENROUTER_MODELS: dict[str, ModelInfo] = {
     "anthropic/claude-opus-4.6": ModelInfo(
-        id="anthropic/claude-opus-4.6", label="Opus 4.6",
-        context_window=1_000_000, supports_thinking=True, provider="openrouter",
+        id="anthropic/claude-opus-4.6",
+        label="Opus 4.6",
+        context_window=1_000_000,
+        supports_thinking=True,
+        provider="openrouter",
     ),
     "anthropic/claude-sonnet-4.6": ModelInfo(
-        id="anthropic/claude-sonnet-4.6", label="Sonnet 4.6",
-        context_window=1_000_000, supports_thinking=True, provider="openrouter",
+        id="anthropic/claude-sonnet-4.6",
+        label="Sonnet 4.6",
+        context_window=1_000_000,
+        supports_thinking=True,
+        provider="openrouter",
     ),
     "anthropic/claude-haiku-4.5": ModelInfo(
-        id="anthropic/claude-haiku-4.5", label="Haiku 4.5",
-        context_window=200_000, supports_thinking=False, provider="openrouter",
+        id="anthropic/claude-haiku-4.5",
+        label="Haiku 4.5",
+        context_window=200_000,
+        supports_thinking=False,
+        provider="openrouter",
     ),
     "qwen/qwen3.5-397b-a17b": ModelInfo(
-        id="qwen/qwen3.5-397b-a17b", label="Qwen 3.5 397B",
-        context_window=262_144, supports_thinking=False, provider="openrouter",
+        id="qwen/qwen3.5-397b-a17b",
+        label="Qwen 3.5 397B",
+        context_window=262_144,
+        supports_thinking=False,
+        provider="openrouter",
         api_format="openai",
     ),
     "qwen/qwen3.5-35b-a3b": ModelInfo(
-        id="qwen/qwen3.5-35b-a3b", label="Qwen 3.5 35B",
-        context_window=262_144, supports_thinking=False, provider="openrouter",
+        id="qwen/qwen3.5-35b-a3b",
+        label="Qwen 3.5 35B",
+        context_window=262_144,
+        supports_thinking=False,
+        provider="openrouter",
         api_format="openai",
     ),
 }

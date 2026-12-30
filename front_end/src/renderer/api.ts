@@ -4,8 +4,7 @@
  * API service module for communication with the FastAPI backend.
  *
  * This module provides a simple HTTP layer for making requests to the backend.
- * Authentication has been disabled for local development - the server binds
- * to localhost only and MongoDB provides its own authentication.
+ * The server binds to localhost only and has no authentication of its own.
  */
 
 const API_BASE_URL = 'http://127.0.0.1:8221/api';

@@ -7,12 +7,12 @@ POST /chat/test-connection  - Test LLM provider connectivity
 """
 
 import logging
+
 from fastapi import APIRouter
 from pydantic import BaseModel
-from typing import Optional
 
 from shared.chat_config import get_public_config, update_config
-from utils.llm_provider import get_provider, ProviderConfigError
+from utils.llm_provider import ProviderConfigError, get_provider
 
 logger = logging.getLogger(__name__)
 
@@ -20,12 +20,12 @@ router = APIRouter()
 
 
 class ChatConfigUpdate(BaseModel):
-    llm_provider: Optional[str] = None
-    openrouter_api_key: Optional[str] = None
-    openrouter_model: Optional[str] = None
-    local_base_url: Optional[str] = None
-    local_model: Optional[str] = None
-    thinking_enabled: Optional[bool] = None
+    llm_provider: str | None = None
+    openrouter_api_key: str | None = None
+    openrouter_model: str | None = None
+    local_base_url: str | None = None
+    local_model: str | None = None
+    thinking_enabled: bool | None = None
 
 
 @router.get("/chat/config")

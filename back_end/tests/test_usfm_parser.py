@@ -1,20 +1,19 @@
 # tests/test_usfm_parser.py
 """Tests for USFM parsing functionality."""
 
-import pytest
-from pathlib import Path
 import tempfile
-import os
+from pathlib import Path
+
+import pytest
 
 from utils.usfm_parser.usfm_parser import (
     ParsedVerse,
     ParseResult,
-    parse_usfm_file,
-    parse_usfm_directory,
-    iter_usfm_verses,
     _extract_book_id,
+    iter_usfm_verses,
+    parse_usfm_directory,
+    parse_usfm_file,
 )
-
 
 # Sample USFM content for testing
 SAMPLE_GENESIS_USFM = r"""\id GEN
@@ -46,11 +45,11 @@ SAMPLE_MATTHEW_USFM = r"""\id MAT
 @pytest.fixture
 def temp_usfm_file():
     """Create a temporary USFM file for testing."""
-    with tempfile.NamedTemporaryFile(mode='w', suffix='.usfm', delete=False, encoding='utf-8') as f:
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".usfm", delete=False, encoding="utf-8") as f:
         f.write(SAMPLE_GENESIS_USFM)
         temp_path = f.name
     yield Path(temp_path)
-    os.unlink(temp_path)
+    Path(temp_path).unlink()
 
 
 @pytest.fixture
@@ -59,12 +58,12 @@ def temp_usfm_directory():
     with tempfile.TemporaryDirectory() as temp_dir:
         # Create Genesis file
         gen_path = Path(temp_dir) / "01-GEN.usfm"
-        with open(gen_path, 'w', encoding='utf-8') as f:
+        with gen_path.open("w", encoding="utf-8") as f:
             f.write(SAMPLE_GENESIS_USFM)
 
         # Create Matthew file
         mat_path = Path(temp_dir) / "40-MAT.usfm"
-        with open(mat_path, 'w', encoding='utf-8') as f:
+        with mat_path.open("w", encoding="utf-8") as f:
             f.write(SAMPLE_MATTHEW_USFM)
 
         yield Path(temp_dir)
@@ -72,7 +71,7 @@ def temp_usfm_directory():
 
 class TestParseResult:
     @pytest.mark.parametrize(
-        "verse_count,error_count,expected_success",
+        ("verse_count", "error_count", "expected_success"),
         [
             (0, 0, False),
             (1, 0, True),
@@ -83,15 +82,17 @@ class TestParseResult:
         """success = verse_count > 0 and len(errors) == 0, pinned across all three branches."""
         result = ParseResult()
         for i in range(verse_count):
-            result.verses.append(ParsedVerse(
-                book_code="genesis",
-                book_name="Genesis",
-                usfm_code="GEN",
-                chapter=1,
-                verse=i + 1,
-                raw_text="raw",
-                clean_text="clean"
-            ))
+            result.verses.append(
+                ParsedVerse(
+                    book_code="genesis",
+                    book_name="Genesis",
+                    usfm_code="GEN",
+                    chapter=1,
+                    verse=i + 1,
+                    raw_text="raw",
+                    clean_text="clean",
+                )
+            )
         for i in range(error_count):
             result.errors.append(f"Some error {i}")
         assert result.success is expected_success
@@ -111,7 +112,7 @@ class TestExtractBookId:
         assert _extract_book_id(text) == "MAT"
 
     def test_no_id_marker(self):
-        """Should return None if no \id marker."""
+        r"""Should return None if no \id marker."""
         text = r"\h Genesis\n\c 1"
         assert _extract_book_id(text) is None
 
@@ -181,8 +182,8 @@ class TestParseUSFMFile:
         assert not result.success
 
     def test_file_without_id_marker(self):
-        """Should handle files without \id marker."""
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.usfm', delete=False) as f:
+        r"""Should handle files without \id marker."""
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".usfm", delete=False) as f:
             f.write(r"\c 1\n\v 1 Some text")
             temp_path = f.name
 
@@ -191,7 +192,7 @@ class TestParseUSFMFile:
             assert len(result.errors) > 0
             assert "\\id" in result.errors[0].lower() or "id" in result.errors[0].lower()
         finally:
-            os.unlink(temp_path)
+            Path(temp_path).unlink()
 
 
 class TestParseUSFMDirectory:

@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## Unreleased
+
+### Changed
+
+- **Storage moved from MongoDB to SQLite** — data is in `~/.nlm/data/nlm.sqlite3`. Setup no longer downloads MongoDB or creates a database credential, and backups are a SQLite file. **Existing data is not migrated:** the app starts empty, and the old data stays on disk untouched.
+- **Python tooling moved to uv** — one project at the repo root (`pyproject.toml`, committed `uv.lock`, `.python-version` = 3.14.10) replaces `back_end/requirements.txt` and `back_end/nlm_backend_venv/`. The environment is now `<repo>/.venv` (the devcontainer uses `/home/node/.venv` via `UV_PROJECT_ENVIRONMENT`). `npm run setup` runs `uv sync` every time; uv is a new prerequisite, pinned by `required-version`. `exclude-newer = "7 days"` blocks packages published in the last week. The MCP server is launched with `uv run`, and `ci/generate_third_party_licenses.py` reads `UV_PROJECT_ENVIRONMENT` instead of `NLM_BACKEND_VENV`. If `back_end/nlm_backend_venv/` still exists, delete it.
+
+---
+
 ## 2026-08-05 to 2026-08-26
 
 ### Added
@@ -36,7 +45,7 @@ All notable changes to this project will be documented in this file.
 
 ---
 
-## [1.2.0] - 2026-05-07
+##  2026-05-07
 
 ### Added
 
@@ -77,7 +86,6 @@ All notable changes to this project will be documented in this file.
 - **Python target lowered from 3.12+ to 3.10+** — broader contributor compatibility
 - **pytest upgraded** from `8.x` to `9.x` (and `pytest-asyncio` from `0.23.x` to `1.x`)
 - **Electron** bumped from `^39.2.4` to `^39.8.9`; **Vite** from `^7.0.4` to `^7.3.2`
-- **Frontend version** bumped from `0.2.0` to `1.2.0`
 - **SHA256 pinning enforced** — `installBinary()` asserts a 64-char hex hash is configured and verifies the downloaded archive against it before extraction (runs at `npm run prepare:mongo`)
 - **Local LLM setup overhauled** — `local_llm/SETUP.md` rewritten into a full clone/build/run guide (~33 → ~107 lines, with Linux/Windows/macOS CUDA/Metal instructions); new `local_llm/local_llm_config.env.example`; `start-server.sh` rewritten to source and validate `NLM_LLAMA_CPP` and `NLM_MODEL_PATH`; default chat template changed to `ibm-granite-4-tiny.jinja`
 - **Repo-root `pytest.ini`** — log level raised from `INFO` to `DEBUG`; `integration` marker registered
@@ -109,7 +117,7 @@ All notable changes to this project will be documented in this file.
 
 ---
 
-## [0.2.0] - 2026-03-27
+## 2026-03-27
 
 ### Infrastructure
 
@@ -147,6 +155,6 @@ All notable changes to this project will be documented in this file.
 
 ---
 
-## [0.0.1] - 2026-01-05
+## 2026-01-05
 
 Initial public release.

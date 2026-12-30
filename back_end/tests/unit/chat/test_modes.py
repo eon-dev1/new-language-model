@@ -13,8 +13,6 @@ Failure points targeted:
 """
 
 import pytest
-from pathlib import Path
-
 
 # ---------------------------------------------------------------------------
 # system_prompt._load_prompt tests
@@ -23,6 +21,7 @@ from pathlib import Path
 # it by patching _SYSTEM_PROMPT_PATH after import. We test _load_prompt(path)
 # directly — this is why the helper function is extracted.
 # ---------------------------------------------------------------------------
+
 
 class TestLoadPromptHelper:
     def test_loads_content_from_file(self, tmp_path):
@@ -67,16 +66,17 @@ class TestLoadPromptHelper:
 # ChatRequest model tests
 # ---------------------------------------------------------------------------
 
+
 class TestChatRequestModel:
     def test_chat_mode_defaults_to_none(self):
         """Old clients that don't send chat_mode should get None, not crash."""
-        from routes.chat import ChatRequest, ChatMessage
+        from routes.chat import ChatMessage, ChatRequest
 
         req = ChatRequest(messages=[ChatMessage(role="user", content="Hello")])
         assert req.chat_mode is None
 
     def test_chat_mode_accepts_think(self):
-        from routes.chat import ChatRequest, ChatMessage
+        from routes.chat import ChatMessage, ChatRequest
 
         req = ChatRequest(
             messages=[ChatMessage(role="user", content="Hello")],
@@ -85,7 +85,7 @@ class TestChatRequestModel:
         assert req.chat_mode == "think"
 
     def test_chat_mode_accepts_think_harder(self):
-        from routes.chat import ChatRequest, ChatMessage
+        from routes.chat import ChatMessage, ChatRequest
 
         req = ChatRequest(
             messages=[ChatMessage(role="user", content="Hello")],
@@ -95,7 +95,7 @@ class TestChatRequestModel:
 
     def test_thinking_enabled_defaults_to_false(self):
         """Backward-compat: existing clients that omit thinking_enabled still work."""
-        from routes.chat import ChatRequest, ChatMessage
+        from routes.chat import ChatMessage, ChatRequest
 
         req = ChatRequest(messages=[ChatMessage(role="user", content="Hello")])
         assert req.thinking_enabled is False
@@ -105,7 +105,8 @@ class TestChatRequestModel:
         Catches regression if Optional[Literal[...]] is changed back to Optional[str].
         """
         from pydantic import ValidationError
-        from routes.chat import ChatRequest, ChatMessage
+
+        from routes.chat import ChatMessage, ChatRequest
 
         with pytest.raises(ValidationError):
             ChatRequest(

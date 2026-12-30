@@ -7,6 +7,8 @@ Run with: pytest tests/unit/mcp_server/test_language.py -v
 
 import pytest
 
+from db_connector.sqlite_connection import run_db
+
 
 class TestListLanguages:
     """Tests for list_languages tool"""
@@ -16,7 +18,7 @@ class TestListLanguages:
         """Returns all languages in database"""
         from mcp_server.tools.language import list_languages
 
-        result = await list_languages(mock_mcp_db)
+        result = await list_languages()
 
         assert "languages" in result
         assert result["count"] == 3  # English, Hebrew, Bughotu
@@ -27,7 +29,7 @@ class TestListLanguages:
         """Each language has expected fields"""
         from mcp_server.tools.language import list_languages
 
-        result = await list_languages(mock_mcp_db)
+        result = await list_languages()
 
         for lang in result["languages"]:
             assert "code" in lang
@@ -40,10 +42,10 @@ class TestListLanguages:
         """Languages include translation stats"""
         from mcp_server.tools.language import list_languages
 
-        result = await list_languages(mock_mcp_db)
+        result = await list_languages()
 
         # Find Hebrew
-        heb = next(l for l in result["languages"] if l["code"] == "heb")
+        heb = next(lang for lang in result["languages"] if lang["code"] == "heb")
         assert "translation_stats" in heb
         assert "books_started" in heb["translation_stats"]
         assert "verses_translated" in heb["translation_stats"]
@@ -53,22 +55,32 @@ class TestListLanguages:
         """Returns empty list when no languages"""
         from mcp_server.tools.language import list_languages
 
-        # Clear languages data
-        mock_mcp_db._collections_data["languages"] = []
+        await run_db(lambda conn: conn.execute("DELETE FROM languages"), write=True)
 
-        result = await list_languages(mock_mcp_db)
+        result = await list_languages()
 
         assert result["languages"] == []
         assert result["count"] == 0
+
+    @pytest.mark.asyncio
+    async def test_list_languages_is_ordered_by_code(self, mock_mcp_db):
+        """The order is by language code, not insertion order"""
+        from mcp_server.tools.language import list_languages
+
+        result = await list_languages()
+
+        codes = [lang["code"] for lang in result["languages"]]
+        assert codes == sorted(codes)
+        assert codes == ["bughotu", "english", "heb"]
 
     @pytest.mark.asyncio
     async def test_list_languages_english_has_translation_stats(self, mock_mcp_db):
         """English has translation stats"""
         from mcp_server.tools.language import list_languages
 
-        result = await list_languages(mock_mcp_db)
+        result = await list_languages()
 
-        english = next(l for l in result["languages"] if l["code"] == "english")
+        english = next(lang for lang in result["languages"] if lang["code"] == "english")
         assert "translation_stats" in english
         assert "books_started" in english["translation_stats"]
 
@@ -81,7 +93,7 @@ class TestGetLanguageInfo:
         """Returns full language document when found"""
         from mcp_server.tools.language import get_language_info
 
-        result = await get_language_info(mock_mcp_db, "english")
+        result = await get_language_info("english")
 
         assert result["language_code"] == "english"
         assert result["language_name"] == "English"
@@ -92,7 +104,7 @@ class TestGetLanguageInfo:
         """Returns error when language doesn't exist"""
         from mcp_server.tools.language import get_language_info
 
-        result = await get_language_info(mock_mcp_db, "nonexistent")
+        result = await get_language_info("nonexistent")
 
         assert "error" in result
         assert result["error"]["code"] == "not_found"
@@ -102,7 +114,7 @@ class TestGetLanguageInfo:
         """Returns translation stats"""
         from mcp_server.tools.language import get_language_info
 
-        result = await get_language_info(mock_mcp_db, "heb")
+        result = await get_language_info("heb")
 
         assert "translation_stats" in result
 
@@ -111,7 +123,7 @@ class TestGetLanguageInfo:
         """Handles case variations in language code"""
         from mcp_server.tools.language import get_language_info
 
-        result = await get_language_info(mock_mcp_db, "ENGLISH")
+        result = await get_language_info("ENGLISH")
 
         assert result["language_code"] == "english"
 
@@ -120,15 +132,6 @@ class TestGetLanguageInfo:
         """Returns language metadata"""
         from mcp_server.tools.language import get_language_info
 
-        result = await get_language_info(mock_mcp_db, "heb")
+        result = await get_language_info("heb")
 
         assert "metadata" in result
-
-    @pytest.mark.asyncio
-    async def test_get_language_info_response_excludes_mongo_id(self, mock_mcp_db):
-        """Response doesn't include MongoDB _id field"""
-        from mcp_server.tools.language import get_language_info
-
-        result = await get_language_info(mock_mcp_db, "english")
-
-        assert "_id" not in result

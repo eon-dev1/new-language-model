@@ -1,8 +1,10 @@
-import json, pathlib
+import json
+import pathlib
 from collections import defaultdict
 
-INPUT  = pathlib.Path(__file__).parents[3] / "data/bibles/1-enoch.json"
+INPUT = pathlib.Path(__file__).parents[3] / "data/bibles/1-enoch.json"
 OUTPUT = pathlib.Path(__file__).parents[3] / "data/bibles/ENO.usfm"
+
 
 def convert():
     data = json.loads(INPUT.read_text(encoding="utf-8"))
@@ -42,7 +44,10 @@ def convert():
     OUTPUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"Written: {OUTPUT}  ({len(lines)} lines)")
     if total_dupes:
-        print(f"Deduplicated: {total_dupes} manuscript variant verses skipped (kept first occurrence)")
+        print(
+            f"Deduplicated: {total_dupes} manuscript variant verses skipped (kept first occurrence)"
+        )
+
 
 if __name__ == "__main__":
     convert()

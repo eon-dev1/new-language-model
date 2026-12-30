@@ -6,8 +6,11 @@ Tools:
 - get_language_info: Detailed info for one language
 """
 
+import json
+import sqlite3
 from typing import Any
 
+from db_connector.sqlite_connection import run_db
 from mcp_server.tools.base import (
     ToolError,
     error_response,
@@ -16,12 +19,9 @@ from mcp_server.tools.base import (
 )
 
 
-async def list_languages(db) -> dict[str, Any]:
+async def list_languages() -> dict[str, Any]:
     """
     Get all languages with progress stats.
-
-    Args:
-        db: MongoDBConnector instance
 
     Returns:
         {
@@ -29,42 +29,38 @@ async def list_languages(db) -> dict[str, Any]:
             "count": int
         }
     """
-    languages_coll = db.get_collection("languages")
-    cursor = languages_coll.find({})
-    docs = await cursor.to_list(length=None)
 
-    languages = []
-    for doc in docs:
-        languages.append(
-            {
-                "code": doc["language_code"],
-                "name": doc["language_name"],
-                "status": doc.get("status", "active"),
-                "is_base_language": doc.get("is_base_language", False),
-                "translation_stats": doc.get("translation_stats", {}),
-            }
-        )
+    def read(conn: sqlite3.Connection) -> list[str]:
+        rows = conn.execute("SELECT data FROM languages ORDER BY language_code").fetchall()
+        return [row[0] for row in rows]
+
+    docs = [json.loads(data) for data in await run_db(read)]
+
+    languages = [
+        {
+            "code": doc["language_code"],
+            "name": doc["language_name"],
+            "status": doc.get("status", "active"),
+            "is_base_language": doc.get("is_base_language", False),
+            "translation_stats": doc.get("translation_stats", {}),
+        }
+        for doc in docs
+    ]
 
     return success_response({"languages": languages, "count": len(languages)})
 
 
-async def get_language_info(db, language_code: str) -> dict[str, Any]:
+async def get_language_info(language_code: str) -> dict[str, Any]:
     """
     Get detailed info for one language.
 
     Args:
-        db: MongoDBConnector instance
         language_code: The language code to look up
 
     Returns:
-        Full language document (without _id) or error response
+        Full language document or error response
     """
     try:
-        doc = await validate_language(db, language_code)
+        return await validate_language(language_code)
     except ToolError as e:
         return error_response(e)
-
-    # Remove MongoDB _id from response
-    result = {k: v for k, v in doc.items() if k != "_id"}
-
-    return result

@@ -75,6 +75,7 @@ import {
   getNoteText,
   getSubcategoryLabel,
   getExampleSourceText,
+  setExampleVerified,
   filterSubcategories,
   filterNotes,
   filterExamples,
@@ -449,14 +450,8 @@ export function GrammarViewer({ languageCode, languageName, onBack, embeddedMode
     try {
       await verifyGrammarExample(languageCode, selectedCategory.name, exampleIndex, newVerified);
 
-      const updateExamples = (examples: ExampleItem[]): ExampleItem[] => {
-        return examples.map((ex, i) => {
-          if (i === exampleIndex && isExampleData(ex)) {
-            return { ...ex, human_verified: newVerified };
-          }
-          return ex;
-        });
-      };
+      const updateExamples = (examples: ExampleItem[]): ExampleItem[] =>
+        setExampleVerified(examples, exampleIndex, newVerified);
 
       setCategories(prev => prev.map(c => {
         if (c.name === selectedCategory.name) {

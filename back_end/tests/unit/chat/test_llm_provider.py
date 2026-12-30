@@ -9,10 +9,11 @@ Failure points targeted:
 - Thinking header: extra_headers injected for openrouter provider
 """
 
-import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
-from utils.llm_provider import get_provider, AnthropicProvider, THINKING_BETA_HEADER
+import pytest
+
+from utils.llm_provider import THINKING_BETA_HEADER, AnthropicProvider, get_provider
 
 
 class TestPromptCaching:
@@ -20,7 +21,9 @@ class TestPromptCaching:
 
     def _make_provider(self, base_url=None):
         pt = "local" if base_url else "openrouter"
-        return AnthropicProvider(api_key="test", model="claude-sonnet-4-6", base_url=base_url, provider_type=pt)
+        return AnthropicProvider(
+            api_key="test", model="claude-sonnet-4-6", base_url=base_url, provider_type=pt
+        )
 
     # T1
     def test_caching_converts_system_to_content_blocks(self):
@@ -123,7 +126,9 @@ class TestThinkingExtraHeaders:
     """Verify extra_headers injected for OpenRouter interleaved thinking."""
 
     def _make_provider(self, provider_type="openrouter"):
-        return AnthropicProvider(api_key="test", model="claude-sonnet-4-6", provider_type=provider_type)
+        return AnthropicProvider(
+            api_key="test", model="claude-sonnet-4-6", provider_type=provider_type
+        )
 
     @pytest.mark.asyncio
     async def test_openrouter_gets_extra_headers(self):
@@ -133,19 +138,25 @@ class TestThinkingExtraHeaders:
         class FakeStreamCtx:
             async def __aenter__(self):
                 return self
+
             async def __aexit__(self, *a):
                 pass
+
             def __aiter__(self):
                 return self
+
             async def __anext__(self):
                 raise StopAsyncIteration
+
             async def get_final_message(self):
                 m = MagicMock()
                 m.content = []
                 m.usage = None
                 return m
 
-        provider.client.beta.messages.stream = lambda **kw: (captured.append(kw), FakeStreamCtx())[1]
+        provider.client.beta.messages.stream = lambda **kw: (captured.append(kw), FakeStreamCtx())[
+            1
+        ]
 
         with patch("utils.llm_provider.load_config", return_value={"thinking_enabled": True}):
             async for _ in provider.stream_chat(
@@ -168,12 +179,16 @@ class TestThinkingExtraHeaders:
         class FakeStreamCtx:
             async def __aenter__(self):
                 return self
+
             async def __aexit__(self, *a):
                 pass
+
             def __aiter__(self):
                 return self
+
             async def __anext__(self):
                 raise StopAsyncIteration
+
             async def get_final_message(self):
                 m = MagicMock()
                 m.content = []

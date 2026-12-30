@@ -3,21 +3,30 @@
 Correction log endpoints for tracking AI content corrections.
 
 Provides endpoints to:
-- Append a new correction log entry (POST, append-only)
+- Append a new correction log entry (POST)
 - Fetch paginated log entries with optional content_type filter (GET)
+- Edit the what_was_wrong text of one entry (PUT); no other field of an entry
+  changes after it is appended, and there is no delete route
+
+Entries live in the ``correction_log`` table as one JSON document each; the
+language, content type and creation time are also generated columns so that
+paging and filtering use an index.
 """
 
-from fastapi import APIRouter, HTTPException, Path, Body, Depends, Query
-from pydantic import BaseModel, Field
-from typing import List, Optional, Dict, Any
-from datetime import datetime, timezone
-from bson import ObjectId
-from bson.errors import InvalidId
+import json
 import logging
+import sqlite3
+import uuid
+from datetime import datetime
+from typing import Any
 
-from db_connector.connection import MongoDBConnector
-from constants import Collection
-from .dependencies import get_db, api_error
+from fastapi import APIRouter, Body, HTTPException, Path, Query
+from pydantic import BaseModel, Field
+
+from db_connector.sqlite_connection import run_db
+from shared.storage_conventions import utc_now_iso
+
+from .dependencies import api_error
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -27,9 +36,12 @@ VALID_CONTENT_TYPES = {"bible_verse", "dictionary_entry", "grammar_category"}
 
 # --- Pydantic Models ---
 
+
 class AppendCorrectionRequest(BaseModel):
     content_type: str = Field(..., description="bible_verse | dictionary_entry | grammar_category")
-    content_reference: Dict[str, Any] = Field(..., description="Reference object (shape varies by content_type)")
+    content_reference: dict[str, Any] = Field(
+        ..., description="Reference object (shape varies by content_type)"
+    )
     original_text: str = Field(..., min_length=1)
     what_was_wrong: str = Field(..., min_length=1)
     correction: str = Field(..., min_length=1)
@@ -44,7 +56,7 @@ class AppendCorrectionResponse(BaseModel):
 class CorrectionLogEntry(BaseModel):
     id: str
     content_type: str
-    content_reference: Dict[str, Any]
+    content_reference: dict[str, Any]
     original_text: str
     what_was_wrong: str
     correction: str
@@ -53,7 +65,7 @@ class CorrectionLogEntry(BaseModel):
 
 class CorrectionLogResponse(BaseModel):
     language_code: str
-    entries: List[CorrectionLogEntry]
+    entries: list[CorrectionLogEntry]
     total: int
     page: int
     page_size: int
@@ -65,16 +77,22 @@ class UpdateWhatWasWrongRequest(BaseModel):
 
 # --- Endpoints ---
 
+
+def _stored_language_code(language: str) -> str:
+    """The form language codes are stored in: lowercase, spaces and hyphens as underscores."""
+    return language.lower().replace(" ", "_").replace("-", "_")
+
+
 @router.post("/correction-log/{language}", response_model=AppendCorrectionResponse, status_code=201)
 async def append_correction_log(
     language: str = Path(..., description="Language code"),
     request: AppendCorrectionRequest = Body(...),
-    db: MongoDBConnector = Depends(get_db)
 ) -> AppendCorrectionResponse:
     """
     Append a correction log entry.
 
-    Each call inserts a new document — entries are never updated, only appended or deleted.
+    Each call inserts a new row; an entry's content is never replaced, and the
+    only field that can change afterwards is ``what_was_wrong`` (see the PUT route).
 
     Raises:
         HTTPException: 400 if content_type invalid, 500 on database error
@@ -83,44 +101,47 @@ async def append_correction_log(
         if request.content_type not in VALID_CONTENT_TYPES:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid content_type: {request.content_type}. Must be one of: {sorted(VALID_CONTENT_TYPES)}"
+                detail=f"Invalid content_type: {request.content_type}. Must be one of: {sorted(VALID_CONTENT_TYPES)}",
             )
 
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
-        database = db.get_database()
-        collection = database[Collection.CORRECTION_LOG]
-
-        now = datetime.now(timezone.utc)
-        doc = {
+        language_code = _stored_language_code(language)
+        log_id = str(uuid.uuid4())
+        document = {
             "language_code": language_code,
             "content_type": request.content_type,
             "content_reference": request.content_reference,
             "original_text": request.original_text,
             "what_was_wrong": request.what_was_wrong,
             "correction": request.correction,
-            "created_at": now
+            "created_at": utc_now_iso(),
         }
 
-        result = await collection.insert_one(doc)
-        log_id = str(result.inserted_id)
+        def insert(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                "INSERT INTO correction_log (id, data) VALUES (?, ?)",
+                (log_id, json.dumps(document, ensure_ascii=False)),
+            )
 
-        logger.info(f"Appended correction log {log_id} ({request.content_type}) for {language_code}")
+        await run_db(insert, write=True)
+
+        logger.info(
+            f"Appended correction log {log_id} ({request.content_type}) for {language_code}"
+        )
 
         return AppendCorrectionResponse(success=True, log_id=log_id, language_code=language_code)
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Append correction log for {language}", e)
+        raise api_error(f"Append correction log for {language}", e) from e
 
 
 @router.get("/correction-log/{language}", response_model=CorrectionLogResponse)
 async def get_correction_log(
     language: str = Path(..., description="Language code"),
-    content_type: Optional[str] = Query(None, description="Filter by content_type"),
+    content_type: str | None = Query(None, description="Filter by content_type"),
     page: int = Query(1, ge=1, description="Page number (1-based)"),
     page_size: int = Query(20, ge=1, le=100, description="Entries per page"),
-    db: MongoDBConnector = Depends(get_db)
 ) -> CorrectionLogResponse:
     """
     Fetch paginated correction log entries for a language.
@@ -134,35 +155,47 @@ async def get_correction_log(
         if content_type is not None and content_type not in VALID_CONTENT_TYPES:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid content_type: {content_type}. Must be one of: {sorted(VALID_CONTENT_TYPES)}"
+                detail=f"Invalid content_type: {content_type}. Must be one of: {sorted(VALID_CONTENT_TYPES)}",
             )
 
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
-        database = db.get_database()
-        collection = database[Collection.CORRECTION_LOG]
-
-        query: Dict[str, Any] = {"language_code": language_code}
+        language_code = _stored_language_code(language)
+        # Both columns are generated from the stored document and indexed together
+        # with created_at. `id` breaks ties between entries written in the same instant.
+        where = "language_code = ?"
+        parameters: list[Any] = [language_code]
         if content_type:
-            query["content_type"] = content_type
+            where += " AND content_type = ?"
+            parameters.append(content_type)
+        offset = (page - 1) * page_size
 
-        total = await collection.count_documents(query)
-        skip = (page - 1) * page_size
+        def read_page(conn: sqlite3.Connection) -> tuple[int, list[tuple[str, str]]]:
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM correction_log WHERE {where}",  # noqa: S608 -- where is built from constants
+                parameters,
+            ).fetchone()[0]
+            rows = conn.execute(
+                f"SELECT id, data FROM correction_log WHERE {where} "  # noqa: S608 -- where is built from constants
+                "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                [*parameters, page_size, offset],
+            ).fetchall()
+            return total, rows
 
-        cursor = collection.find(query).sort([("created_at", -1), ("_id", -1)]).skip(skip).limit(page_size)
-        docs = await cursor.to_list(length=page_size)
+        total, rows = await run_db(read_page)
 
-        entries = [
-            CorrectionLogEntry(
-                id=str(doc["_id"]),
-                content_type=doc["content_type"],
-                content_reference=doc["content_reference"],
-                original_text=doc["original_text"],
-                what_was_wrong=doc["what_was_wrong"],
-                correction=doc["correction"],
-                created_at=doc["created_at"]
+        entries = []
+        for row_id, data in rows:
+            document = json.loads(data)
+            entries.append(
+                CorrectionLogEntry(
+                    id=row_id,
+                    content_type=document["content_type"],
+                    content_reference=document["content_reference"],
+                    original_text=document["original_text"],
+                    what_was_wrong=document["what_was_wrong"],
+                    correction=document["correction"],
+                    created_at=document["created_at"],
+                )
             )
-            for doc in docs
-        ]
 
         logger.info(
             f"Fetched correction log for {language_code}: "
@@ -174,21 +207,20 @@ async def get_correction_log(
             entries=entries,
             total=total,
             page=page,
-            page_size=page_size
+            page_size=page_size,
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Fetch correction log for {language}", e)
+        raise api_error(f"Fetch correction log for {language}", e) from e
 
 
 @router.put("/correction-log/{language}/{log_id}", response_model=AppendCorrectionResponse)
 async def update_correction_log_entry(
     language: str = Path(..., description="Language code"),
-    log_id: str = Path(..., description="Log entry ObjectId string"),
+    log_id: str = Path(..., description="Log entry id, as returned when it was appended"),
     request: UpdateWhatWasWrongRequest = Body(...),
-    db: MongoDBConnector = Depends(get_db)
 ) -> AppendCorrectionResponse:
     """
     Update the what_was_wrong field of an existing correction log entry.
@@ -196,26 +228,26 @@ async def update_correction_log_entry(
     All other fields are immutable. Extra body fields are ignored by Pydantic.
 
     Raises:
-        HTTPException: 404 if entry not found or log_id is not a valid ObjectId
+        HTTPException: 404 if no entry has this id in this language (an id that
+            matches nothing, in any format, is simply not found)
         HTTPException: 500 on database error
     """
     try:
-        language_code = language.lower().replace(' ', '_').replace('-', '_')
+        language_code = _stored_language_code(language)
 
-        try:
-            object_id = ObjectId(log_id)
-        except InvalidId:
-            raise HTTPException(status_code=404, detail=f"Correction log entry {log_id} not found")
+        def update(conn: sqlite3.Connection) -> int:
+            # json_set binds the text as a JSON string even when it looks like JSON.
+            # rowcount counts rows matched, whether or not the value changed, so
+            # saving the same text twice still succeeds.
+            return conn.execute(
+                "UPDATE correction_log SET data = json_set(data, '$.what_was_wrong', ?) "
+                "WHERE id = ? AND language_code = ?",
+                (request.what_was_wrong, log_id, language_code),
+            ).rowcount
 
-        database = db.get_database()
-        collection = database[Collection.CORRECTION_LOG]
+        matched = await run_db(update, write=True)
 
-        result = await collection.update_one(
-            {"_id": object_id, "language_code": language_code},
-            {"$set": {"what_was_wrong": request.what_was_wrong}}
-        )
-
-        if result.matched_count == 0:
+        if matched == 0:
             raise HTTPException(status_code=404, detail=f"Correction log entry {log_id} not found")
 
         logger.info(f"Updated what_was_wrong for correction log {log_id} ({language_code})")
@@ -225,4 +257,4 @@ async def update_correction_log_entry(
     except HTTPException:
         raise
     except Exception as e:
-        raise api_error(f"Update correction log {log_id} for {language}", e)
+        raise api_error(f"Update correction log {log_id} for {language}", e) from e

@@ -7,12 +7,10 @@ Covers:
 - compose_prompt() assembles base + skill and is deterministic
 """
 
-import pathlib
-
 import shared.system_prompt as sp
 
-
 # ── SYSTEM_PROMPT ──────────────────────────────────────────────────────────────
+
 
 def test_system_prompt_loads():
     assert isinstance(sp.SYSTEM_PROMPT, str)
@@ -20,6 +18,7 @@ def test_system_prompt_loads():
 
 
 # ── load_skill ─────────────────────────────────────────────────────────────────
+
 
 def test_load_skill_existing(tmp_path, monkeypatch):
     skill_dir = tmp_path / "skills" / "test-skill"
@@ -38,6 +37,7 @@ def test_load_skill_missing_returns_none(tmp_path, monkeypatch):
 
 
 # ── compose_prompt ─────────────────────────────────────────────────────────────
+
 
 def test_compose_prompt_base_only():
     base = "Base prompt content"

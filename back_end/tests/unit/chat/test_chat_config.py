@@ -11,13 +11,16 @@ Failure points targeted:
 """
 
 import json
+from unittest.mock import patch
+
 import pytest
-from unittest.mock import patch, MagicMock
-from pathlib import Path
 
 from shared.chat_config import (
-    load_config, save_config, update_config, get_public_config,
-    DEFAULT_CONFIG, CONFIG_FILE,
+    DEFAULT_CONFIG,
+    get_public_config,
+    load_config,
+    save_config,
+    update_config,
 )
 
 
@@ -25,8 +28,10 @@ from shared.chat_config import (
 def tmp_config(tmp_path):
     """Redirect config to a temp directory."""
     config_file = tmp_path / "chat_config.json"
-    with patch("shared.chat_config.CONFIG_DIR", tmp_path), \
-         patch("shared.chat_config.CONFIG_FILE", config_file):
+    with (
+        patch("shared.chat_config.CONFIG_DIR", tmp_path),
+        patch("shared.chat_config.CONFIG_FILE", config_file),
+    ):
         yield config_file
 
 
@@ -38,13 +43,13 @@ class TestLoadConfig:
         assert tmp_config.exists()
 
     def test_corrupt_json_returns_defaults(self, tmp_config):
-        tmp_config.write_text("{not valid json!!!", encoding='utf-8')
+        tmp_config.write_text("{not valid json!!!", encoding="utf-8")
         config = load_config()
         assert config == DEFAULT_CONFIG
 
     def test_merges_new_keys_with_existing(self, tmp_config):
         """If config file is missing a key added in a newer version, it gets the default."""
-        tmp_config.write_text(json.dumps({"llm_provider": "local"}), encoding='utf-8')
+        tmp_config.write_text(json.dumps({"llm_provider": "local"}), encoding="utf-8")
         config = load_config()
         assert config["llm_provider"] == "local"
         assert config["openrouter_model"] == DEFAULT_CONFIG["openrouter_model"]
@@ -104,7 +109,7 @@ class TestLegacyMigration:
             "openrouter_api_key": "",
             "openrouter_model": "anthropic/claude-sonnet-4.6",
         }
-        tmp_config.write_text(json.dumps(legacy), encoding='utf-8')
+        tmp_config.write_text(json.dumps(legacy), encoding="utf-8")
 
         config = load_config()
         # Return value must be clean
@@ -113,7 +118,7 @@ class TestLegacyMigration:
         assert "anthropic_model" not in config
 
         # Disk must also be clean
-        disk = json.loads(tmp_config.read_text(encoding='utf-8'))
+        disk = json.loads(tmp_config.read_text(encoding="utf-8"))
         assert "anthropic_api_key" not in disk
         assert "anthropic_model" not in disk
         assert disk["llm_provider"] == "openrouter"
@@ -126,7 +131,7 @@ class TestLegacyMigration:
             "anthropic_model": "claude-sonnet-4-6",
             "local_base_url": "http://127.0.0.1:8080",
         }
-        tmp_config.write_text(json.dumps(legacy), encoding='utf-8')
+        tmp_config.write_text(json.dumps(legacy), encoding="utf-8")
 
         config = load_config()
         assert config["llm_provider"] == "local"  # NOT coerced to openrouter
@@ -140,7 +145,7 @@ class TestLegacyMigration:
             "anthropic_api_key": "sk-ant-leftover",
             "openrouter_api_key": "sk-or-active",
         }
-        tmp_config.write_text(json.dumps(legacy), encoding='utf-8')
+        tmp_config.write_text(json.dumps(legacy), encoding="utf-8")
 
         config = load_config()
         assert config["llm_provider"] == "openrouter"
@@ -150,7 +155,7 @@ class TestLegacyMigration:
     def test_runtime_coercion_heals_stale_provider(self, tmp_config):
         """A direct API POST of llm_provider:"anthropic" is coerced in-memory."""
         stale = {"llm_provider": "anthropic", "openrouter_api_key": "sk-or-valid"}
-        tmp_config.write_text(json.dumps(stale), encoding='utf-8')
+        tmp_config.write_text(json.dumps(stale), encoding="utf-8")
 
         config = load_config()
         assert config["llm_provider"] == "openrouter"
@@ -161,7 +166,7 @@ class TestLegacyMigration:
             "llm_provider": "anthropic",
             "anthropic_api_key": "sk-ant-x",
         }
-        tmp_config.write_text(json.dumps(legacy), encoding='utf-8')
+        tmp_config.write_text(json.dumps(legacy), encoding="utf-8")
 
         config1 = load_config()
         config2 = load_config()

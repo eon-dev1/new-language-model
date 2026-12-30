@@ -2,35 +2,65 @@
 Bible tools for MCP server.
 
 Tools:
-- list_bible_books: Get all books for a language from bible_books collection
+- list_bible_books: Get all books for a language from the bible_books table
 - get_chapter: Get all verses for a chapter (handles English vs non-English)
 - get_bible_chunk: Paginated verse access for large text processing
 - save_bible_batches: Save multiple batches of verses to files in one call
 - get_parallel_verses: Fetch verses across multiple languages for side-by-side comparison
 """
 
+import json
 import re
+import sqlite3
 from collections import defaultdict
 from math import ceil
 from typing import Any
 
+from db_connector.sqlite_connection import run_db
 from mcp_server.tools.base import (
+    VALID_FILENAME_PATTERN,
     ToolError,
     error_response,
-    success_response,
-    validate_language,
-    validate_book_code,
     save_result_to_file,
-    VALID_FILENAME_PATTERN,
+    success_response,
+    validate_book_code,
+    validate_language,
+)
+
+DEFAULT_CHUNK_LIMIT = 100
+MAX_CHUNK_LIMIT = 500
+
+# Verse pages are alphabetical by book code (not canonical order): saved batch
+# files depend on this order. The optional book filter is `(? IS NULL OR ...)` so
+# the statement text stays fixed.
+_VERSE_PAGE_SQL = (
+    "SELECT book_code, chapter, verse, english_text, translated_text FROM bible_texts "
+    "WHERE language_code = ? AND (? IS NULL OR book_code = ?) "
+    "ORDER BY book_code, chapter, verse LIMIT ? OFFSET ?"
+)
+_VERSE_COUNT_SQL = (
+    "SELECT COUNT(*) FROM bible_texts WHERE language_code = ? AND (? IS NULL OR book_code = ?)"
 )
 
 
-async def list_bible_books(db, language_code: str) -> dict[str, Any]:
+def _verse_text(is_english: bool, english_text: str | None, translated_text: str | None) -> str:
     """
-    Get all books for a language from bible_books collection.
+    A verse's text for its language: the base language keeps its text in
+    ``english_text``, every other language in ``translated_text``. NULL is "".
+    """
+    return (english_text if is_english else translated_text) or ""
+
+
+def _clamp_limit(limit: int) -> int:
+    """A limit below 1 means the default; the maximum is the cap."""
+    return DEFAULT_CHUNK_LIMIT if limit < 1 else min(limit, MAX_CHUNK_LIMIT)
+
+
+async def list_bible_books(language_code: str) -> dict[str, Any]:
+    """
+    Get all books for a language from the bible_books table.
 
     Args:
-        db: MongoDBConnector instance
         language_code: Language to get books for
 
     Returns:
@@ -41,16 +71,20 @@ async def list_bible_books(db, language_code: str) -> dict[str, Any]:
     """
     # Validate language exists
     try:
-        await validate_language(db, language_code)
+        await validate_language(language_code)
     except ToolError as e:
         return error_response(e)
 
-    # Query bible_books collection
-    query = {"language_code": language_code.lower()}
-    bible_books = db.get_collection("bible_books")
-    cursor = bible_books.find(query)
-    cursor = cursor.sort("metadata.canonical_order", 1)  # Sort by canonical order
-    docs = await cursor.to_list(length=None)
+    # Canonical order, then book code for rows that have no position
+    def read(conn: sqlite3.Connection) -> list[str]:
+        rows = conn.execute(
+            "SELECT data FROM bible_books WHERE language_code = ? "
+            "ORDER BY canonical_order, book_code",
+            (language_code.lower(),),
+        ).fetchall()
+        return [row[0] for row in rows]
+
+    docs = [json.loads(data) for data in await run_db(read)]
 
     books = []
     for doc in docs:
@@ -69,7 +103,6 @@ async def list_bible_books(db, language_code: str) -> dict[str, Any]:
 
 
 async def get_chapter(
-    db,
     language_code: str,
     book_code: str,
     chapter: int,
@@ -78,7 +111,6 @@ async def get_chapter(
     Get all verses for a chapter.
 
     Args:
-        db: MongoDBConnector instance
         language_code: Language to get verses for
         book_code: Book code (e.g., "genesis", "1_chronicles")
         chapter: Chapter number
@@ -96,7 +128,7 @@ async def get_chapter(
     """
     # Validate language exists
     try:
-        lang_doc = await validate_language(db, language_code)
+        lang_doc = await validate_language(language_code)
     except ToolError as e:
         return error_response(e)
 
@@ -109,25 +141,25 @@ async def get_chapter(
     # Check if language is English (special case)
     is_english = lang_doc.get("is_base_language", False)
 
-    # Build query
-    query = {
-        "language_code": language_code.lower(),
-        "book_code": book_code,
-        "chapter": chapter,
-    }
+    def read(conn: sqlite3.Connection):
+        rows = conn.execute(
+            "SELECT verse, english_text, translated_text, human_verified FROM bible_texts "
+            "WHERE language_code = ? AND book_code = ? AND chapter = ? ORDER BY verse",
+            (language_code.lower(), book_code, chapter),
+        ).fetchall()
+        # Only an empty chapter needs to know whether the book exists at all.
+        book_count = 0
+        if not rows:
+            book_count = conn.execute(
+                "SELECT COUNT(*) FROM bible_texts WHERE language_code = ? AND book_code = ?",
+                (language_code.lower(), book_code),
+            ).fetchone()[0]
+        return rows, book_count
 
-    # Query bible_texts collection
-    bible_texts = db.get_collection("bible_texts")
-    cursor = bible_texts.find(query)
-    cursor = cursor.sort("verse", 1)  # Sort by verse number
-    docs = await cursor.to_list(length=None)
+    rows, book_count = await run_db(read)
 
     # Check if chapter exists (has any verses)
-    if not docs:
-        # Check if book exists at all
-        book_query = {"language_code": language_code.lower(), "book_code": book_code}
-        book_count = await bible_texts.count_documents(book_query)
-
+    if not rows:
         if book_count == 0:
             return error_response(
                 ToolError(
@@ -136,31 +168,24 @@ async def get_chapter(
                     {"language_code": language_code, "book_code": book_code},
                 )
             )
-        else:
-            return error_response(
-                ToolError(
-                    "not_found",
-                    f"Chapter {chapter} not found in '{book_code}'",
-                    {"book_code": book_code, "chapter": chapter},
-                )
+        return error_response(
+            ToolError(
+                "not_found",
+                f"Chapter {chapter} not found in '{book_code}'",
+                {"book_code": book_code, "chapter": chapter},
             )
+        )
 
     verses = []
-    for doc in docs:
-        # Normalize text field based on language
-        if is_english:
-            text = doc.get("english_text", "")
-        else:
-            text = doc.get("translated_text", "")
-
+    for verse_number, english_text, translated_text, human_verified in rows:
         verse_data = {
-            "verse": doc["verse"],
-            "text": text,
+            "verse": verse_number,
+            "text": _verse_text(is_english, english_text, translated_text),
         }
 
         # Include human_verified only for non-English
         if not is_english:
-            verse_data["human_verified"] = doc.get("human_verified", False)
+            verse_data["human_verified"] = bool(human_verified)
 
         verses.append(verse_data)
 
@@ -168,7 +193,6 @@ async def get_chapter(
 
 
 async def get_bible_chunk(
-    db,
     language_code: str,
     book_code: str | None = None,
     offset: int = 0,
@@ -179,11 +203,10 @@ async def get_bible_chunk(
     Get paginated verses for large text processing.
 
     Args:
-        db: MongoDBConnector instance
         language_code: Language to get verses for
         book_code: Optional book filter
-        offset: Number of verses to skip (default 0)
-        limit: Maximum verses to return (default 100, max 500)
+        offset: Number of verses to skip (default 0; a negative value is 0)
+        limit: Maximum verses to return (default 100, max 500; below 1 means the default)
         save_to_file: Optional filename to save results to temp_files/ directory.
                       If provided, returns {saved_to, record_count} instead of full data.
 
@@ -204,7 +227,7 @@ async def get_bible_chunk(
     """
     # Validate language exists
     try:
-        lang_doc = await validate_language(db, language_code)
+        lang_doc = await validate_language(language_code)
     except ToolError as e:
         return error_response(e)
 
@@ -215,46 +238,33 @@ async def get_bible_chunk(
         except ToolError as e:
             return error_response(e)
 
-    # Enforce limit max
-    limit = min(limit, 500)
+    limit = _clamp_limit(limit)
+    offset = max(offset, 0)
 
     # Check if language is English
     is_english = lang_doc.get("is_base_language", False)
 
-    # Build query
-    query = {"language_code": language_code.lower()}
-    if book_code:
-        query["book_code"] = book_code
+    def read(conn: sqlite3.Connection):
+        total = conn.execute(
+            _VERSE_COUNT_SQL, (language_code.lower(), book_code, book_code)
+        ).fetchone()[0]
+        rows = conn.execute(
+            _VERSE_PAGE_SQL,
+            (language_code.lower(), book_code, book_code, limit, offset),
+        ).fetchall()
+        return total, rows
 
-    # Query bible_texts collection
-    bible_texts = db.get_collection("bible_texts")
+    total, rows = await run_db(read)
 
-    # Get total count
-    total = await bible_texts.count_documents(query)
-
-    # Get paginated results
-    cursor = bible_texts.find(query)
-    cursor = cursor.sort([("book_code", 1), ("chapter", 1), ("verse", 1)])
-    cursor = cursor.skip(offset)
-    cursor = cursor.limit(limit)
-    docs = await cursor.to_list(length=None)
-
-    verses = []
-    for doc in docs:
-        # Normalize text field
-        if is_english:
-            text = doc.get("english_text", "")
-        else:
-            text = doc.get("translated_text", "")
-
-        verses.append(
-            {
-                "book_code": doc["book_code"],
-                "chapter": doc["chapter"],
-                "verse": doc["verse"],
-                "text": text,
-            }
-        )
+    verses = [
+        {
+            "book_code": code,
+            "chapter": chapter,
+            "verse": verse,
+            "text": _verse_text(is_english, english_text, translated_text),
+        }
+        for code, chapter, verse, english_text, translated_text in rows
+    ]
 
     result = {
         "verses": verses,
@@ -279,7 +289,6 @@ async def get_bible_chunk(
 
 
 async def save_bible_batches(
-    db,
     language_code: str,
     batch_size: int = 500,
     batch_start: int = 1,
@@ -293,7 +302,6 @@ async def save_bible_batches(
     Solves the "N batches = N approvals" problem by saving all batches with one approval.
 
     Args:
-        db: MongoDBConnector instance
         language_code: Language to export (e.g., 'bughotu')
         batch_size: Verses per batch (1-500, default 500)
         batch_start: First batch number, 1-indexed (default 1)
@@ -361,7 +369,7 @@ async def save_bible_batches(
 
     # Validate language exists
     try:
-        lang_doc = await validate_language(db, language_code)
+        lang_doc = await validate_language(language_code)
     except ToolError as e:
         return error_response(e)
 
@@ -376,28 +384,30 @@ async def save_bible_batches(
 
     is_english = lang_doc.get("is_base_language", False)
 
-    # Build query
-    query = {"language_code": language_code.lower()}
-    if book_code:
-        query["book_code"] = book_code
+    lang = language_code.lower()
 
     # Count total verses
-    bible_texts = db.get_collection("bible_texts")
-    total_verses = await bible_texts.count_documents(query)
+    total_verses = (
+        await run_db(
+            lambda conn: conn.execute(_VERSE_COUNT_SQL, (lang, book_code, book_code)).fetchone()
+        )
+    )[0]
 
     # Calculate total batches
     total_batches = ceil(total_verses / batch_size) if total_verses > 0 else 0
 
     # Handle empty result (0 verses)
     if total_batches == 0:
-        return success_response({
-            "batches_saved": 0,
-            "files": [],
-            "verses_saved": 0,
-            "first_batch": 0,
-            "last_batch": 0,
-            "total_batches_available": 0,
-        })
+        return success_response(
+            {
+                "batches_saved": 0,
+                "files": [],
+                "verses_saved": 0,
+                "first_batch": 0,
+                "last_batch": 0,
+                "total_batches_available": 0,
+            }
+        )
 
     # Resolve batch_end (None → all, clamp if > total)
     resolved_end = batch_end if batch_end is not None else total_batches
@@ -405,14 +415,16 @@ async def save_bible_batches(
 
     # Handle start > total_batches (empty result, not error)
     if batch_start > total_batches:
-        return success_response({
-            "batches_saved": 0,
-            "files": [],
-            "verses_saved": 0,
-            "first_batch": batch_start,
-            "last_batch": batch_start,
-            "total_batches_available": total_batches,
-        })
+        return success_response(
+            {
+                "batches_saved": 0,
+                "files": [],
+                "verses_saved": 0,
+                "first_batch": batch_start,
+                "last_batch": batch_start,
+                "total_batches_available": total_batches,
+            }
+        )
 
     # === Phase 4: Loop and Save ===
 
@@ -425,26 +437,23 @@ async def save_bible_batches(
         offset = (batch_num - 1) * batch_size
 
         # Query verses for this batch
-        cursor = bible_texts.find(query)
-        cursor = cursor.sort([("book_code", 1), ("chapter", 1), ("verse", 1)])
-        cursor = cursor.skip(offset)
-        cursor = cursor.limit(batch_size)
-        docs = await cursor.to_list(length=None)
+        def read_page(conn: sqlite3.Connection, offset=offset):
+            return conn.execute(
+                _VERSE_PAGE_SQL,
+                (lang, book_code, book_code, batch_size, offset),
+            ).fetchall()
 
-        # Build verse list
-        verses = []
-        for doc in docs:
-            if is_english:
-                text = doc.get("english_text", "")
-            else:
-                text = doc.get("translated_text", "")
+        rows = await run_db(read_page)
 
-            verses.append({
-                "book_code": doc["book_code"],
-                "chapter": doc["chapter"],
-                "verse": doc["verse"],
-                "text": text,
-            })
+        verses = [
+            {
+                "book_code": code,
+                "chapter": chapter,
+                "verse": verse,
+                "text": _verse_text(is_english, english_text, translated_text),
+            }
+            for code, chapter, verse, english_text, translated_text in rows
+        ]
 
         # Build result structure for this batch
         batch_result = {
@@ -458,30 +467,33 @@ async def save_bible_batches(
         filename = f"{prefix}_{batch_num:03d}"
         try:
             file_info = save_result_to_file(batch_result, filename=filename)
-            files.append({
-                "batch": batch_num,
-                "filename": file_info["filename"],
-                "saved_to": file_info["saved_to"],
-                "record_count": len(verses),
-            })
+            files.append(
+                {
+                    "batch": batch_num,
+                    "filename": file_info["filename"],
+                    "saved_to": file_info["saved_to"],
+                    "record_count": len(verses),
+                }
+            )
             total_saved += len(verses)
         except ToolError as e:
             return error_response(e)
 
     # === Phase 5: Return Summary ===
 
-    return success_response({
-        "batches_saved": len(files),
-        "files": files,
-        "verses_saved": total_saved,
-        "first_batch": batch_start,
-        "last_batch": resolved_end,
-        "total_batches_available": total_batches,
-    })
+    return success_response(
+        {
+            "batches_saved": len(files),
+            "files": files,
+            "verses_saved": total_saved,
+            "first_batch": batch_start,
+            "last_batch": resolved_end,
+            "total_batches_available": total_batches,
+        }
+    )
 
 
 async def get_parallel_verses(
-    db,
     language_codes: list[str],
     book_code: str,
     chapter: int,
@@ -493,7 +505,6 @@ async def get_parallel_verses(
     Fetch the same verses across multiple languages for side-by-side comparison.
 
     Args:
-        db: MongoDBConnector instance
         language_codes: Languages to compare (2-10 unique languages)
         book_code: Book code (e.g., 'genesis', 'john')
         chapter: Chapter number (1-indexed)
@@ -519,9 +530,7 @@ async def get_parallel_verses(
 
     # 1. Check for empty input
     if not language_codes:
-        return error_response(
-            ToolError("invalid_input", "language_codes cannot be empty")
-        )
+        return error_response(ToolError("invalid_input", "language_codes cannot be empty"))
 
     # 2. Normalize and deduplicate FIRST (case-insensitive)
     language_codes = list(dict.fromkeys(code.lower().strip() for code in language_codes))
@@ -533,37 +542,26 @@ async def get_parallel_verses(
         )
 
     if len(language_codes) > 10:
-        return error_response(
-            ToolError("invalid_input", "Maximum 10 languages per request")
-        )
+        return error_response(ToolError("invalid_input", "Maximum 10 languages per request"))
 
     # 4. Validate chapter
     if chapter < 1:
-        return error_response(
-            ToolError("invalid_input", "chapter must be >= 1")
-        )
+        return error_response(ToolError("invalid_input", "chapter must be >= 1"))
 
     # 5. Validate verse range
     if verse_start is not None and verse_start < 1:
-        return error_response(
-            ToolError("invalid_input", "verse_start must be >= 1")
-        )
+        return error_response(ToolError("invalid_input", "verse_start must be >= 1"))
 
     if verse_start is not None and verse_end is not None and verse_start > verse_end:
-        return error_response(
-            ToolError("invalid_input", "verse_start cannot exceed verse_end")
-        )
+        return error_response(ToolError("invalid_input", "verse_start cannot exceed verse_end"))
 
     # 6. Validate all languages exist (fail-fast) and store config
     lang_configs = {}
     for code in language_codes:
         try:
-            lang_doc = await validate_language(db, code)
+            lang_doc = await validate_language(code)
             is_base = lang_doc.get("is_base_language", False)
-            lang_configs[code] = {
-                "is_base": is_base,
-                "text_field": "english_text" if is_base else "translated_text",
-            }
+            lang_configs[code] = {"is_base": is_base}
         except ToolError as e:
             return error_response(e)
 
@@ -577,21 +575,23 @@ async def get_parallel_verses(
 
     MAX_VERSES = 200
 
-    # Estimate verse count - query chapter metadata from bible_books
-    # Use the first available language's book for chapter info
-    bible_books = db.get_collection("bible_books")
-    chapter_verse_count = None
-
-    for code in language_codes:
-        book_query = {"language_code": code, "book_code": book_code}
-        book_doc = await bible_books.find_one(book_query)
-        if book_doc and "chapters" in book_doc:
-            for ch in book_doc["chapters"]:
+    # Estimate verse count from the chapter metadata in bible_books, taken from
+    # the first language (in request order) that has it. The verses themselves
+    # are read in the same transaction.
+    def read_chapter_size(conn: sqlite3.Connection) -> int | None:
+        rows = conn.execute(
+            "SELECT language_code, data FROM bible_books WHERE book_code = ? "
+            "AND language_code IN (SELECT value FROM json_each(?))",
+            (book_code, json.dumps(language_codes)),
+        ).fetchall()
+        documents = {code: json.loads(data) for code, data in rows}
+        for code in language_codes:
+            for ch in documents.get(code, {}).get("chapters", []):
                 if ch.get("chapter") == chapter:
-                    chapter_verse_count = ch.get("verse_count")
-                    break
-        if chapter_verse_count is not None:
-            break
+                    return ch.get("verse_count")
+        return None
+
+    chapter_verse_count = await run_db(read_chapter_size)
 
     # Calculate verse count for request
     if verse_start is not None and verse_end is not None:
@@ -619,45 +619,41 @@ async def get_parallel_verses(
 
     # === Phase 3: Query ===
 
-    bible_texts = db.get_collection("bible_texts")
+    def read_verses(conn: sqlite3.Connection):
+        # Both text columns are read; each language uses its own below.
+        return conn.execute(
+            "SELECT verse, language_code, english_text, translated_text, human_verified "
+            "FROM bible_texts WHERE book_code = ? AND chapter = ? "
+            "AND language_code IN (SELECT value FROM json_each(?)) "
+            "AND (? IS NULL OR verse >= ?) AND (? IS NULL OR verse <= ?) ORDER BY verse",
+            (
+                book_code,
+                chapter,
+                json.dumps(language_codes),
+                verse_start,
+                verse_start,
+                verse_end,
+                verse_end,
+            ),
+        ).fetchall()
 
-    query = {
-        "book_code": book_code,
-        "chapter": chapter,
-        "language_code": {"$in": language_codes},
-    }
+    rows = await run_db(read_verses)
 
-    if verse_start is not None:
-        query["verse"] = {"$gte": verse_start}
-    if verse_end is not None:
-        query.setdefault("verse", {})["$lte"] = verse_end
-
-    cursor = bible_texts.find(query)
-    cursor = cursor.sort([("verse", 1)])
-    docs = await cursor.to_list(length=None)
-
-    # === Phase 4: Group by verse, first-match-wins ===
+    # === Phase 4: Group by verse ===
+    # The table's UNIQUE key allows one row per language and verse.
 
     verses_by_number = defaultdict(dict)
     all_verse_nums = set()
 
-    for doc in docs:
-        verse_num = doc["verse"]
-        lang_code = doc["language_code"]
+    for verse_num, lang_code, english_text, translated_text, human_verified in rows:
         all_verse_nums.add(verse_num)
 
-        # Skip if we already have a translation for this language+verse
-        if lang_code in verses_by_number[verse_num]:
-            continue
-
         config = lang_configs[lang_code]
-        text = doc.get(config["text_field"], "")
-
-        translation_data = {"text": text}
+        translation_data = {"text": (english_text if config["is_base"] else translated_text) or ""}
 
         # Add human_verified only for non-English
         if not config["is_base"]:
-            translation_data["human_verified"] = doc.get("human_verified", False)
+            translation_data["human_verified"] = bool(human_verified)
 
         verses_by_number[verse_num][lang_code] = translation_data
 
@@ -678,14 +674,15 @@ async def get_parallel_verses(
         )
 
     # Build parallel_verses array
-    parallel_verses = []
-    for verse_num in sorted_verses:
-        parallel_verses.append({
+    parallel_verses = [
+        {
             "book_code": book_code,
             "chapter": chapter,
             "verse": verse_num,
             "translations": verses_by_number[verse_num],
-        })
+        }
+        for verse_num in sorted_verses
+    ]
 
     # Build missing_translations
     missing_translations = {}

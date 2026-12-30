@@ -1,182 +1,280 @@
 """
-Tests for utils/chat_context.py
+Tests for utils/chat_context.py against a seeded SQLite file.
 
 Failure points targeted:
 - No language_code → empty string (not crash)
-- DB document missing expected keys → graceful handling
+- Stored document missing expected keys → graceful handling
 - Context truncation at MAX_CONTEXT_CHARS
 - Unknown view type → just returns language metadata
+- Verse rows hold their text in english_text / translated_text
+- A failing read gives no section instead of failing the request
 """
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
 
-from utils.chat_context import assemble_context, MAX_CONTEXT_CHARS
+from tests.helpers import seed_sqlite_bible_texts, seed_sqlite_dictionaries, seed_sqlite_languages
+from utils import chat_context
+from utils.chat_context import MAX_CONTEXT_CHARS, assemble_context
 
 
-def _make_mock_db(collections=None):
-    """Create a mock DB with configurable collection responses."""
-    collections = collections or {}
-    db = MagicMock()
+def _language(code="test", **fields) -> dict:
+    return {
+        "language_code": code,
+        "language_name": "Test",
+        "status": "active",
+        "is_base_language": False,
+        **fields,
+    }
 
-    def get_collection(name):
-        coll = AsyncMock()
-        if name in collections:
-            setup = collections[name]
-            if "find_one" in setup:
-                coll.find_one = AsyncMock(return_value=setup["find_one"])
-            if "find" in setup:
-                cursor = AsyncMock()
-                cursor.sort = MagicMock(return_value=cursor)
-                cursor.to_list = AsyncMock(return_value=setup["find"])
-                coll.find = MagicMock(return_value=cursor)
-        else:
-            coll.find_one = AsyncMock(return_value=None)
-            cursor = AsyncMock()
-            cursor.sort = MagicMock(return_value=cursor)
-            cursor.to_list = AsyncMock(return_value=[])
-            coll.find = MagicMock(return_value=cursor)
-        return coll
 
-    db.get_collection = get_collection
-    return db
+def _verse(language_code, verse, english_text=None, translated_text=None, chapter=1) -> dict:
+    return {
+        "language_code": language_code,
+        "book_code": "genesis",
+        "chapter": chapter,
+        "verse": verse,
+        "english_text": english_text,
+        "translated_text": translated_text,
+    }
 
 
 class TestAssembleContext:
-    @pytest.mark.asyncio
-    async def test_no_language_returns_empty(self):
-        result = await assemble_context(MagicMock(), language_code=None)
-        assert result == ""
+    async def test_no_language_returns_empty(self, sqlite_db):
+        assert await assemble_context(language_code=None) == ""
 
-    @pytest.mark.asyncio
-    async def test_language_not_found_returns_empty(self):
-        db = _make_mock_db()
-        result = await assemble_context(db, language_code="nonexistent")
-        assert result == ""
+    async def test_language_not_found_returns_empty(self, sqlite_db):
+        assert await assemble_context(language_code="nonexistent") == ""
 
-    @pytest.mark.asyncio
-    async def test_language_metadata_basic(self):
-        db = _make_mock_db({
-            "languages": {
-                "find_one": {
-                    "language_code": "bughotu",
-                    "language_name": "Bughotu",
-                    "status": "active",
-                    "translation_levels": {},
-                }
-            }
-        })
-        result = await assemble_context(db, language_code="bughotu")
-        assert "Bughotu" in result
-        assert "active" in result
+    async def test_language_header_shows_name_status_and_stats(self, sqlite_db):
+        seed_sqlite_languages(
+            sqlite_db,
+            [
+                _language(
+                    "bughotu",
+                    language_name="Bughotu",
+                    translation_stats={
+                        "books_started": 3,
+                        "books_completed": 1,
+                        "verses_translated": 40,
+                        "verses_verified": 12,
+                    },
+                )
+            ],
+        )
 
-    @pytest.mark.asyncio
-    async def test_missing_keys_in_language_doc(self):
-        """DB doc might be missing language_name, status, etc."""
-        db = _make_mock_db({
-            "languages": {
-                "find_one": {"language_code": "test"}
-                # No language_name, no status, no translation_levels
-            }
-        })
-        result = await assemble_context(db, language_code="test")
-        assert "test" in result  # Falls back to language_code
-        assert "unknown" in result  # Default status
+        result = await assemble_context(language_code="bughotu")
 
-    @pytest.mark.asyncio
-    async def test_unknown_view_returns_just_metadata(self):
-        db = _make_mock_db({
-            "languages": {
-                "find_one": {
-                    "language_code": "test",
-                    "language_name": "Test",
-                    "status": "active",
-                    "translation_levels": {},
-                }
-            }
-        })
-        result = await assemble_context(db, language_code="test", view="some_unknown_view")
-        assert "Test" in result
-        # Should NOT crash, just returns language metadata
+        assert result == (
+            "## Current Language: Bughotu (bughotu)\n"
+            "Status: active\n"
+            "Books: 3 started, 1 completed\n"
+            "Verses: 40 translated, 12 verified"
+        )
 
-    @pytest.mark.asyncio
-    async def test_context_truncation(self):
+    async def test_language_code_lookup_is_case_insensitive(self, sqlite_db):
+        seed_sqlite_languages(sqlite_db, [_language("bughotu", language_name="Bughotu")])
+
+        assert "Bughotu" in await assemble_context(language_code="Bughotu")
+
+    async def test_missing_keys_in_language_document(self, sqlite_db):
+        seed_sqlite_languages(sqlite_db, [{"language_code": "test"}])
+
+        result = await assemble_context(language_code="test")
+
+        assert "## Current Language: test (test)" in result  # falls back to the code
+        assert "Status: unknown" in result
+
+    async def test_unknown_view_returns_just_metadata(self, sqlite_db):
+        seed_sqlite_languages(sqlite_db, [_language()])
+
+        result = await assemble_context(language_code="test", view="some_unknown_view")
+
+        assert result == "## Current Language: Test (test)\nStatus: active"
+
+    async def test_context_truncation(self, sqlite_db):
         """Context exceeding MAX_CONTEXT_CHARS gets truncated."""
-        huge_name = "A" * (MAX_CONTEXT_CHARS + 1000)
-        db = _make_mock_db({
-            "languages": {
-                "find_one": {
-                    "language_code": "test",
-                    "language_name": huge_name,
-                    "status": "active",
-                    "translation_levels": {},
-                }
-            }
-        })
-        result = await assemble_context(db, language_code="test")
-        assert len(result) <= MAX_CONTEXT_CHARS + 100  # Allow for truncation message
-        assert "[Context truncated" in result
+        seed_sqlite_languages(
+            sqlite_db, [_language(language_name="A" * (MAX_CONTEXT_CHARS + 1000))]
+        )
 
-    @pytest.mark.asyncio
-    async def test_bible_context_with_missing_translations(self):
-        """English verses exist but target language has none."""
-        english_verses = [
-            {"verse": 1, "text": "In the beginning"},
-            {"verse": 2, "text": "And the earth was"},
+        result = await assemble_context(language_code="test")
+
+        assert len(result) <= MAX_CONTEXT_CHARS + 100  # allow for the truncation notice
+        assert result.endswith("[Context truncated due to length]")
+
+
+class TestBibleView:
+    async def _context(self, language_code="test", chapter=1) -> str:
+        return await assemble_context(
+            language_code=language_code, book_code="genesis", chapter=chapter, view="bible_reader"
+        )
+
+    async def test_shows_english_and_target_text_on_the_right_lines(self, sqlite_db):
+        seed_sqlite_languages(sqlite_db, [_language()])
+        seed_sqlite_bible_texts(
+            sqlite_db,
+            [
+                _verse("english", 1, english_text="In the beginning"),
+                _verse("english", 2, english_text="And the earth was"),
+                _verse("test", 1, translated_text="Long taim bipo"),
+                _verse("test", 2, translated_text="Na graun i stap"),
+            ],
+        )
+
+        result = await self._context()
+
+        assert result.split("\n\n")[1].splitlines() == [
+            "## Current View: Genesis Chapter 1",
+            "v1 EN: In the beginning",
+            "v1 TEST: Long taim bipo",
+            "v2 EN: And the earth was",
+            "v2 TEST: Na graun i stap",
         ]
 
-        lang_coll = AsyncMock()
-        lang_coll.find_one = AsyncMock(return_value={
-            "language_code": "test",
-            "language_name": "Test",
-            "status": "active",
-            "translation_levels": {},
-        })
-
-        # bible_texts.find() is called twice: once for English, once for target.
-        # We need different results based on query filter.
-        call_count = 0
-        def bible_find(query):
-            nonlocal call_count
-            call_count += 1
-            cursor = AsyncMock()
-            cursor.sort = MagicMock(return_value=cursor)
-            if call_count == 1:  # English query
-                cursor.to_list = AsyncMock(return_value=english_verses)
-            else:  # Target language query
-                cursor.to_list = AsyncMock(return_value=[])
-            return cursor
-
-        bible_coll = MagicMock()
-        bible_coll.find = bible_find
-
-        db = MagicMock()
-        db.get_collection = lambda name: lang_coll if name == "languages" else bible_coll
-
-        result = await assemble_context(
-            db, language_code="test", book_code="genesis", chapter=1, view="bible_reader"
+    async def test_missing_row_and_empty_text_are_not_yet_translated(self, sqlite_db):
+        seed_sqlite_languages(sqlite_db, [_language()])
+        seed_sqlite_bible_texts(
+            sqlite_db,
+            [
+                _verse("english", 1, english_text="One"),
+                _verse("english", 2, english_text="Two"),
+                _verse("english", 3, english_text="Three"),
+                _verse("test", 1, translated_text="Wan"),
+                _verse("test", 2, translated_text=""),  # row exists, text empty
+                # verse 3 has no row
+            ],
         )
-        assert "not yet translated" in result
 
-    @pytest.mark.asyncio
-    async def test_dictionary_empty_entries(self):
-        db = _make_mock_db({
-            "languages": {
-                "find_one": {
+        lines = (await self._context()).splitlines()
+
+        assert "v1 TEST: Wan" in lines
+        assert "v2 TEST: [not yet translated]" in lines
+        assert "v3 TEST: [not yet translated]" in lines
+
+    async def test_english_only_chapter(self, sqlite_db):
+        seed_sqlite_languages(sqlite_db, [_language()])
+        seed_sqlite_bible_texts(sqlite_db, [_verse("english", 1, english_text="One")])
+
+        lines = (await self._context()).splitlines()
+
+        assert "v1 EN: One" in lines
+        assert "v1 TEST: [not yet translated]" in lines
+
+    async def test_english_target_shows_english_text(self, sqlite_db):
+        seed_sqlite_languages(sqlite_db, [_language("english", language_name="English")])
+        seed_sqlite_bible_texts(sqlite_db, [_verse("english", 1, english_text="One")])
+
+        lines = (await self._context("english")).splitlines()
+
+        assert "v1 EN: One" in lines
+        assert "v1 ENGLISH: One" in lines
+
+    async def test_chapter_without_rows_adds_no_section(self, sqlite_db):
+        seed_sqlite_languages(sqlite_db, [_language()])
+
+        result = await self._context(chapter=7)
+
+        assert result == "## Current Language: Test (test)\nStatus: active"
+
+
+class TestDictionaryView:
+    async def test_shows_first_fifty_by_word_with_total(self, sqlite_db):
+        seed_sqlite_languages(sqlite_db, [_language()])
+        words = [f"w{n:03d}" for n in range(60)]
+        seed_sqlite_dictionaries(
+            sqlite_db,
+            [
+                {
                     "language_code": "test",
-                    "language_name": "Test",
-                    "status": "active",
-                    "translation_levels": {},
+                    # stored out of order: the sample must be the first 50 by word
+                    "entries": [
+                        {"word": word, "definition": f"def {word}", "part_of_speech": "noun"}
+                        for word in reversed(words)
+                    ],
                 }
-            },
-            "dictionaries": {
-                "find_one": {
-                    "language_code": "test",
-                    "human": [],
-                    "ai": [],
-                }
-            },
-        })
-        result = await assemble_context(db, language_code="test", view="dictionary")
-        # Should return just language metadata, no dictionary section
+            ],
+        )
+
+        lines = (await assemble_context(language_code="test", view="dictionary")).splitlines()
+
+        section = lines[lines.index("## Dictionary Sample (50 of 60 entries)") :]
+        assert section[1] == "- w000 (noun): def w000"
+        assert section[-1] == "- w049 (noun): def w049"
+        assert len(section) == 51
+
+    async def test_null_part_of_speech_renders_empty(self, sqlite_db):
+        seed_sqlite_languages(sqlite_db, [_language()])
+        seed_sqlite_dictionaries(
+            sqlite_db,
+            [{"language_code": "test", "entries": [{"word": "alpha", "definition": "first"}]}],
+        )
+
+        result = await assemble_context(language_code="test", view="dictionary")
+
+        assert "- alpha (): first" in result
+
+    async def test_language_without_entries_adds_no_section(self, sqlite_db):
+        seed_sqlite_languages(sqlite_db, [_language()])
+        seed_sqlite_dictionaries(sqlite_db, [{"language_code": "test", "entries": []}])
+
+        result = await assemble_context(language_code="test", view="dictionary")
+
         assert "Dictionary" not in result
+
+
+class TestGrammarView:
+    async def test_lists_categories_and_truncates_descriptions(self, sqlite_db, grammar_store):
+        seed_sqlite_languages(sqlite_db, [_language()])
+        await grammar_store.seed(
+            "test",
+            {
+                "language_name": "Test",
+                "categories": {
+                    "phonology": {
+                        "description": "p" * 600,
+                        "subcategories": [{"name": "vowels"}, "tones"],
+                    },
+                    "syntax": {"description": "", "subcategories": []},
+                },
+            },
+        )
+
+        result = await assemble_context(language_code="test", view="grammar")
+
+        assert "## Grammar System Summary" in result
+        assert "### Phonology\n" + "p" * 500 + "\n  - vowels\n  - tones" in result
+        assert "p" * 501 not in result
+        assert "Syntax" not in result  # nothing to show for it
+
+    async def test_language_without_grammar_adds_no_section(self, sqlite_db):
+        seed_sqlite_languages(sqlite_db, [_language()])
+
+        result = await assemble_context(language_code="test", view="grammar")
+
+        assert "Grammar" not in result
+
+
+class TestReadFailures:
+    @pytest.mark.parametrize(
+        "helper",
+        [
+            chat_context._get_language_metadata,
+            chat_context._get_dictionary_context,
+            chat_context._get_grammar_context,
+        ],
+    )
+    async def test_failing_read_gives_no_section(self, sqlite_db, monkeypatch, helper):
+        async def failing_run_db(*args, **kwargs):
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr(chat_context, "run_db", failing_run_db)
+
+        assert await helper("test") is None
+
+    async def test_failing_bible_read_gives_no_section(self, sqlite_db, monkeypatch):
+        async def failing_run_db(*args, **kwargs):
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr(chat_context, "run_db", failing_run_db)
+
+        assert await chat_context._get_bible_context("test", "genesis", 1) is None
