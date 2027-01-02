@@ -28,8 +28,11 @@ npm run dev
 1. `npm install` (frontend dependencies)
 2. `uv sync` at the repo root — creates `.venv/` on Python 3.14.10 and installs the locked dependencies (`uv.lock`)
 3. The git pre-commit hook (see [Secret scanning](#secret-scanning))
+4. Builds the main process and the renderer into `front_end/dist/`, each skipped if its output already exists
 
-It is safe to re-run: each stage is idempotent, and `uv sync` re-runs every time so the environment follows `uv.lock`.
+It is safe to re-run: each stage is idempotent. `uv sync` re-runs every time so the environment follows `uv.lock`, while the `node_modules` and build checks skip when already done.
+
+Those checks only test that the files exist, not that they are current. After pulling changes, rebuild with `npm run build` (both), `npm run build:main` or `npm run build:renderer`. `npm run dev` rebuilds the main process but not the renderer: it shows whatever is in `dist/renderer`, and edits under `src/renderer` do not appear until you run `npm run build:renderer`.
 
 Then add your Bible source data (see below) and launch with `npm run dev` or `npm start`.
 
@@ -87,18 +90,21 @@ source .venv/bin/activate      # Linux / macOS
 # 3. Wire the pre-commit secret-scan hook
 git config core.hooksPath .githooks
 
-# 4. Launch
-cd front_end && npm run dev
+# 4. Build the main process and renderer (dist/ is not in git)
+cd front_end && npm run build
+
+# 5. Launch
+npm run dev
 ```
 
 ## Upgrading from a MongoDB version
 
 **Your MongoDB data is not migrated.** The app starts empty, and the old data stays on disk untouched.
 
-After pulling, run both installs. `npm run setup` is not enough, because it skips `npm install` when `node_modules/` exists.
+After pulling, run both installs and rebuild. `npm run setup` is not enough, because it skips `npm install` when `node_modules/` exists and skips each build when its output exists.
 
 ```bash
-cd front_end && npm install
+cd front_end && npm install && npm run build
 cd .. && uv sync
 ```
 

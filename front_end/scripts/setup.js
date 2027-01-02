@@ -1,6 +1,7 @@
 // setup.js
 // One-command fresh-machine setup: npm install, Python environment (uv sync),
-// and git hooks.
+// git hooks, and the main-process and renderer builds (dist/ is gitignored, so a
+// fresh clone has neither and the app cannot start without them).
 // Run via: npm run setup (from front_end/)
 
 'use strict';
@@ -18,6 +19,14 @@ const repoRoot = path.join(scriptDir, '..', '..');
 // PATHEXT, so the extension must be spelled out; a shell would only add a quoting surface.
 const uvCmd = process.platform === 'win32' ? 'uv.exe' : 'uv';
 
+// Shared by the npm install and build stages. On Windows npm is npm.cmd, which needs a shell
+// to be spawned (see NPM_SPAWN_SHELL).
+const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+const NPM_SPAWN_SHELL = process.platform === 'win32';  // required for .cmd post-CVE-2024-27980
+
+// Vite 7 (pinned in package.json) requires Node ^20.19 || >=22.12; the README documents 22.12.
+const MIN_NODE = { major: 22, minor: 12 };
+
 function stage0Preflight() {
   console.log('Stage 0: Preflight');
 
@@ -31,9 +40,9 @@ function stage0Preflight() {
     console.log('  Windows: the automated path is unverified — see README.md if it fails partway.');
   }
 
-  const [major] = process.versions.node.split('.').map(Number);
-  if (major < 18) {
-    throw new Error(`Node 18+ required (found ${process.versions.node}).`);
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  if (major < MIN_NODE.major || (major === MIN_NODE.major && minor < MIN_NODE.minor)) {
+    throw new Error(`Node ${MIN_NODE.major}.${MIN_NODE.minor}+ required (found ${process.versions.node}).`);
   }
 
   // uv downloads the Python version pinned in .python-version itself, so no system
@@ -48,7 +57,7 @@ function stage0Preflight() {
   }
   console.log(`  ${uvVersion} detected.`);
 
-  console.log('  Plan: npm install -> uv sync -> git hooks.');
+  console.log('  Plan: npm install -> uv sync -> git hooks -> build main + renderer.');
 }
 
 function stage1NpmInstall() {
@@ -57,10 +66,8 @@ function stage1NpmInstall() {
     console.log('  node_modules/ already present — skipping.');
     return;
   }
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   execFileSync(npmCmd, ['install'], {
-    cwd: frontEndDir, stdio: 'inherit',
-    shell: process.platform === 'win32',  // required for .cmd post-CVE-2024-27980
+    cwd: frontEndDir, stdio: 'inherit', shell: NPM_SPAWN_SHELL,
   });
 }
 
@@ -101,7 +108,33 @@ function stage3GitHooks() {
   }
 }
 
-function stage4Checklist() {
+function stage4Build() {
+  console.log('Stage 4: Build main process and renderer');
+  // Last so a webpack/Vite failure cannot block the Python environment or the hooks.
+  // Errors are deliberately not caught: a setup that "succeeds" with an unstartable app
+  // is the bug this stage fixes.
+  //
+  // Skip checks name output files, not directories: a failed Vite build (emptyOutDir)
+  // can leave an empty dist/renderer, which a directory check would treat as built.
+  // Existence only, not freshness: after a pull that changes sources, rebuild with
+  // `npm run build` (see README). A dist/main left by `npm run dev` counts as built.
+  const halves = [
+    { name: 'Main process', script: 'build:main', outputs: ['main/main.js', 'main/preload.js'] },
+    { name: 'Renderer', script: 'build:renderer', outputs: ['renderer/index.html'] },
+  ];
+  for (const half of halves) {
+    const built = half.outputs.every((file) => fs.existsSync(path.join(frontEndDir, 'dist', file)));
+    if (built) {
+      console.log(`  ${half.name} already built — skipping.`);
+      continue;
+    }
+    execFileSync(npmCmd, ['run', half.script], {
+      cwd: frontEndDir, stdio: 'inherit', shell: NPM_SPAWN_SHELL,
+    });
+  }
+}
+
+function stage5Checklist() {
   console.log(`
 Setup complete.
 
@@ -118,7 +151,8 @@ function main() {
   stage1NpmInstall();
   stage2UvSync();
   stage3GitHooks();
-  stage4Checklist();
+  stage4Build();
+  stage5Checklist();
 }
 
 if (require.main === module) {
